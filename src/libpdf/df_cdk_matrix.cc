@@ -189,7 +189,7 @@ void DfCdkMatrix::getK() {
                 this->log_.warn("linear_algebra_package/K = cublas is used only for K_engine = CD with sparse_matrix_level = 0.");
             }
             try {
-                this->getK_runType<TlDenseSymmetricMatrix_Eigen,
+                this->getK_runType<TlDenseSymmetricMatrix_CuBLAS,
                                    TlDenseVector_Eigen,
                                    TlSparseGeneralMatrix_Eigen,
                                    TlDenseSymmetricMatrix_Eigen,

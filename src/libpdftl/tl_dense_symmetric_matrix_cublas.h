@@ -5,10 +5,19 @@
 #include "config.h"
 #endif  // HAVE_CONFIG_H
 
+#include <memory>
+
+#include "tl_cublas.h"
+#include "tl_dense_general_matrix_cublas.h"
 #include "tl_dense_general_matrix_eigen.h"
 #include "tl_dense_symmetric_matrix_eigen.h"
 
 /// 行列積だけを cuBLAS(GPU)で行う対称行列。
+///
+/// 行列積の相手(オペランド)にした行列は、最初に使われたときに GPU へ写し、そのコピーを使い回す
+/// (`K += l * P * l` の `l` を 2 回目以降、`P` を CV の数だけ繰り返し写さない)。
+/// 前提: オペランドとして使い始めた後は、その行列の値を変更しない(代入・コピーではコピーを破棄する)。
+/// `l * P` の結果は GPU に置いたまま(`TlDenseGeneralMatrix_CuBLAS`)次の積に渡し、`K += ...` の時点でホストへ戻す。
 ///
 /// 要素の保持・入出力・加減算などは `TlDenseSymmetricMatrix_Eigen`(ホスト側。Eigen は同梱のヘッダで使えるので、
 /// LAPACK・BLAS には依存しない)をそのまま使い、
@@ -32,8 +41,21 @@ public:
 public:
     TlDenseSymmetricMatrix_CuBLAS& operator=(const TlDenseSymmetricMatrix_CuBLAS& rhs);
 
-    /// 対称行列どうしの積(結果は一般に対称ではない)
+    /// 対称行列どうしの積(結果は一般に対称ではない)。結果はホストに戻す。
     const TlDenseGeneralMatrix_Eigen operator*(const TlDenseSymmetricMatrix_Eigen& rhs) const;
+
+    /// 同上。結果は GPU に置いたままにする。
+    const TlDenseGeneralMatrix_CuBLAS operator*(const TlDenseSymmetricMatrix_CuBLAS& rhs) const;
+
+    using TlDenseSymmetricMatrix_Eigen::operator+=;
+    /// GPU 上の積の結果を(対称化して)加える。ここでホストへ戻す。
+    TlDenseSymmetricMatrix_CuBLAS& operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs);
+
+    /// GPU 上のコピー(未作成なら作る)
+    std::shared_ptr<TlCuBlasBuffer> getDeviceBuffer() const;
+
+private:
+    mutable std::shared_ptr<TlCuBlasBuffer> deviceBuffer_;
 };
 
 // ---------------------------------------------------------------------------
