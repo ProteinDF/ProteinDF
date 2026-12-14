@@ -41,9 +41,33 @@
   :stub-columns: 1
 
   "parameter", "linear_algebra_package"
-  "explanation", ""
+  "explanation", "線形ライブラリの指定。ビルドに含まれていないライブラリは選べない"
   "default", "lapack"
-  "values", "(lapack|scalapack)"
+  "values", "(lapack|eigen|viennacl|scalapack)"
+
+
+* linear_algebra_package/K
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "linear_algebra_package/K"
+  "explanation", "K行列の計算に使う線形ライブラリ(未指定ならlinear_algebra_package)。cublas(USE_CUBLAS=ONのビルド)は、K_engine = CD で、sparse_matrix_level = 0 のときだけ有効。行列積をGPUで行う"
+  "default", "(linear_algebra_package)"
+  "values", "(lapack|eigen|viennacl|cublas)"
+
+
+* cublas/emulation
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/emulation"
+  "explanation", "linear_algebra_package/K = cublas のとき、行列積にFP64の模擬(整数Tensor Core上、CUDA 13.0 Update 2以降)を使う。noは通常のFP64"
+  "default", "yes"
+  "values", "(yes|no)"
 
 
 * scalapack_block_size

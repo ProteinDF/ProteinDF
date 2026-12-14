@@ -38,12 +38,39 @@
 #include "tl_sparse_symmetric_matrix_viennacl_float.h"
 #endif  // HAVE_VIENNACL
 
+#ifdef HAVE_CUBLAS
+#include <exception>
+#include <stdexcept>
+
+#include "tl_cublas.h"
+#include "tl_dense_symmetric_matrix_cublas.h"
+#endif  // HAVE_CUBLAS
+
 // ----------------------------------------------------------------------------
 // construct & destruct
 // ----------------------------------------------------------------------------
 DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
     : DfObject(pPdfParam) {
     this->updateLinearAlgebraPackageParam((*(this->pPdfParam_))["linear_algebra_package/K"].getStr());
+
+#ifdef HAVE_CUBLAS
+    if (this->linearAlgebraPackage_ == LAP_CUBLAS) {
+        // cublas/emulation: 整数 Tensor Core 上の FP64 模擬で行列積を行う(既定 yes)
+        bool isEmulation = true;
+        if (!(*this->pPdfParam_)["cublas/emulation"].getStr().empty()) {
+            isEmulation = (*this->pPdfParam_)["cublas/emulation"].getBoolean();
+        }
+        TlCuBlas::getInstance().setEmulation(isEmulation);
+
+        // GPU が使えないときは、計算の途中ではなく、ここで止める
+        try {
+            this->log_.info(TlUtils::format("cuBLAS device: %s", TlCuBlas::getInstance().getDeviceInfo().c_str()));
+        } catch (const std::exception& e) {
+            this->log_.critical(e.what());
+            CnErr.abort(e.what());
+        }
+    }
+#endif  // HAVE_CUBLAS
 
     this->useFP32_ = false;
     if (!(*this->pPdfParam_)["CD/use_fp32"].getStr().empty()) {
@@ -151,6 +178,28 @@ void DfCdkMatrix::getK() {
             }
         } break;
 #endif  // HAVE_VIENNACL
+
+#ifdef HAVE_CUBLAS
+        case LAP_CUBLAS: {
+            // 行列積(K += l * P * l)だけを cuBLAS で行う。ほかの処理は Eigen と同じ(LAPACK・BLAS には依存しない)。
+            // K_engine = CD で、疎行列を使わない経路(sparse_matrix_level = 0)だけが対象。
+            this->log_.info(TlUtils::format("Linear Algebra Package: cuBLAS (%s)",
+                                            TlCuBlas::getInstance().isEmulation() ? "FP64 emulation" : "native FP64"));
+            if ((this->fastCDK_mode_ != FASTCDK_NONE) || (this->sparseMatrixLevel_ != 0)) {
+                this->log_.warn("linear_algebra_package/K = cublas is used only for K_engine = CD with sparse_matrix_level = 0.");
+            }
+            try {
+                this->getK_runType<TlDenseSymmetricMatrix_Eigen,
+                                   TlDenseVector_Eigen,
+                                   TlSparseGeneralMatrix_Eigen,
+                                   TlDenseSymmetricMatrix_Eigen,
+                                   TlDenseSymmetricMatrix_CuBLAS>();
+            } catch (const std::runtime_error& e) {
+                this->log_.critical(e.what());
+                CnErr.abort(e.what());
+            }
+        } break;
+#endif  // HAVE_CUBLAS
 
         default:
             CnErr.abort(

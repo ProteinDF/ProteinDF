@@ -1,0 +1,142 @@
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif  // HAVE_CONFIG_H
+
+#include "tl_cublas.h"
+
+#include <cublas_v2.h>
+#include <cuda_runtime.h>
+
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+void checkCuda(const cudaError_t status, const char* pFile, const int line) {
+    if (status != cudaSuccess) {
+        std::ostringstream ss;
+        ss << "CUDA error: " << cudaGetErrorString(status) << " @" << pFile << "," << line;
+        throw std::runtime_error(ss.str());
+    }
+}
+
+void checkCublas(const cublasStatus_t status, const char* pFile, const int line) {
+    if (status != CUBLAS_STATUS_SUCCESS) {
+        std::ostringstream ss;
+        ss << "cuBLAS error: status=" << static_cast<int>(status) << " @" << pFile << "," << line;
+        throw std::runtime_error(ss.str());
+    }
+}
+}  // namespace
+
+#define TL_CUDA_CHECK(x) checkCuda((x), __FILE__, __LINE__)
+#define TL_CUBLAS_CHECK(x) checkCublas((x), __FILE__, __LINE__)
+
+struct TlCuBlas::Impl {
+    Impl() : handle(NULL), dA(NULL), dB(NULL), dC(NULL), sizeA(0), sizeB(0), sizeC(0) {}
+
+    cublasHandle_t handle;
+    double* dA;
+    double* dB;
+    double* dC;
+    std::size_t sizeA;  // 確保済みの要素数
+    std::size_t sizeB;
+    std::size_t sizeC;
+};
+
+TlCuBlas& TlCuBlas::getInstance() {
+    static TlCuBlas instance;
+    return instance;
+}
+
+TlCuBlas::TlCuBlas() : pImpl_(new Impl()), isEmulation_(true), deviceId_(0) {}
+
+TlCuBlas::~TlCuBlas() {
+    if (this->pImpl_->handle != NULL) {
+        cublasDestroy(this->pImpl_->handle);
+        cudaFree(this->pImpl_->dA);
+        cudaFree(this->pImpl_->dB);
+        cudaFree(this->pImpl_->dC);
+    }
+    delete this->pImpl_;
+    this->pImpl_ = NULL;
+}
+
+void TlCuBlas::setEmulation(const bool yes) {
+    this->isEmulation_ = yes;
+}
+
+bool TlCuBlas::isEmulation() const {
+    return this->isEmulation_;
+}
+
+void TlCuBlas::setDevice(const int id) {
+    if (this->pImpl_->handle != NULL) {
+        throw std::runtime_error("TlCuBlas::setDevice() must be called before the first use.");
+    }
+    this->deviceId_ = id;
+}
+
+void TlCuBlas::initialize() {
+    if (this->pImpl_->handle != NULL) {
+        return;
+    }
+    int numOfDevices = 0;
+    const cudaError_t status = cudaGetDeviceCount(&numOfDevices);
+    if ((status != cudaSuccess) || (numOfDevices < 1)) {
+        throw std::runtime_error("cuBLAS: no CUDA device is available. (linear_algebra_package/K = cublas needs a GPU)");
+    }
+    TL_CUDA_CHECK(cudaSetDevice(this->deviceId_));
+    TL_CUBLAS_CHECK(cublasCreate(&(this->pImpl_->handle)));
+}
+
+std::string TlCuBlas::getDeviceInfo() {
+    this->initialize();
+    cudaDeviceProp prop;
+    TL_CUDA_CHECK(cudaGetDeviceProperties(&prop, this->deviceId_));
+    std::ostringstream ss;
+    ss << prop.name << " (compute capability " << prop.major << "." << prop.minor << ", "
+       << (prop.totalGlobalMem >> 20) << " MiB)";
+    return ss.str();
+}
+
+void TlCuBlas::reserve(const std::size_t sizeA, const std::size_t sizeB, const std::size_t sizeC) {
+    Impl& impl = *(this->pImpl_);
+    if (sizeA > impl.sizeA) {
+        TL_CUDA_CHECK(cudaFree(impl.dA));
+        TL_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&impl.dA), sizeA * sizeof(double)));
+        impl.sizeA = sizeA;
+    }
+    if (sizeB > impl.sizeB) {
+        TL_CUDA_CHECK(cudaFree(impl.dB));
+        TL_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&impl.dB), sizeB * sizeof(double)));
+        impl.sizeB = sizeB;
+    }
+    if (sizeC > impl.sizeC) {
+        TL_CUDA_CHECK(cudaFree(impl.dC));
+        TL_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&impl.dC), sizeC * sizeof(double)));
+        impl.sizeC = sizeC;
+    }
+}
+
+void TlCuBlas::dgemm(const int m, const int n, const int k, const double* pA, const double* pB, double* pC) {
+    this->initialize();
+    Impl& impl = *(this->pImpl_);
+
+    const std::size_t sizeA = static_cast<std::size_t>(m) * k;
+    const std::size_t sizeB = static_cast<std::size_t>(k) * n;
+    const std::size_t sizeC = static_cast<std::size_t>(m) * n;
+    this->reserve(sizeA, sizeB, sizeC);
+
+    TL_CUDA_CHECK(cudaMemcpy(impl.dA, pA, sizeA * sizeof(double), cudaMemcpyHostToDevice));
+    TL_CUDA_CHECK(cudaMemcpy(impl.dB, pB, sizeB * sizeof(double), cudaMemcpyHostToDevice));
+
+    const double alpha = 1.0;
+    const double beta = 0.0;
+    const cublasComputeType_t computeType =
+        this->isEmulation_ ? CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT : CUBLAS_COMPUTE_64F;
+    TL_CUBLAS_CHECK(cublasGemmEx(impl.handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha,
+                                 impl.dA, CUDA_R_64F, m, impl.dB, CUDA_R_64F, k, &beta,
+                                 impl.dC, CUDA_R_64F, m, computeType, CUBLAS_GEMM_DEFAULT));
+
+    TL_CUDA_CHECK(cudaMemcpy(pC, impl.dC, sizeC * sizeof(double), cudaMemcpyDeviceToHost));
+}

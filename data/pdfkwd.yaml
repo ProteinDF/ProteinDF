@@ -25,7 +25,21 @@
     desc_jp: 線形ライブラリの指定
     description: linear algebra package
     hidden: false
-    syntax: (lapack|scalapack)
+    syntax: (lapack|eigen|viennacl|scalapack)
+- keyword: linear_algebra_package/K
+  property:
+    default: null
+    desc_jp: K行列の計算に使う線形ライブラリ(未指定ならlinear_algebra_package)。cublasはK_engine=CDのときだけ有効
+    description: linear algebra package for the K matrix (default is linear_algebra_package). cublas is used only for K_engine = CD
+    hidden: false
+    syntax: (lapack|eigen|viennacl|cublas)
+- keyword: cublas/emulation
+  property:
+    default: 'yes'
+    desc_jp: cuBLASの行列積でFP64の模擬(整数Tensor Core)を使う(linear_algebra_package/K = cublas のとき)
+    description: use FP64 emulation on integer Tensor Cores in cuBLAS matrix products (linear_algebra_package/K = cublas)
+    hidden: false
+    syntax: (yes|no)
 - keyword: scalapack_block_size
   property:
     default: '64'

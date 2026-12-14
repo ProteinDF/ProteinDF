@@ -41,6 +41,7 @@ message("PROJECT_VERSION_BUILD: ${PROJECT_VERSION_BUILD}")
 # -----------------------------------------------------------------------------
 OPTION(USE_EIGEN "use EIGEN" on)
 OPTION(USE_VIENNACL "use ViennaCL" off)
+OPTION(USE_CUBLAS "use cuBLAS (FP64 emulation on Tensor Cores) for the K matrix of the CD method" off)
 OPTION(USE_HDF5 "use HDF5" off)
 OPTION(USE_LIBCINT "use LIBCINT" off)
 
@@ -259,6 +260,26 @@ if (USE_VIENNACL)
 else (USE_VIENNACL)
   message("USE_VIENNACL: ${USE_VIENNACL}")
 endif (USE_VIENNACL)
+
+# -----------------------------------------------------------------------------
+# cuBLAS
+# -----------------------------------------------------------------------------
+if (USE_CUBLAS)
+  if (NOT HAVE_EIGEN)
+    message(FATAL_ERROR "USE_CUBLAS requires Eigen (USE_EIGEN=ON): the cuBLAS matrix class is derived from the Eigen one.")
+  endif (NOT HAVE_EIGEN)
+  find_package(CUDAToolkit)
+  if (CUDAToolkit_FOUND)
+    message("CUDA Toolkit information:")
+    message("  CUDAToolkit_VERSION: ${CUDAToolkit_VERSION}")
+    message("  CUDAToolkit_INCLUDE_DIRS: ${CUDAToolkit_INCLUDE_DIRS}")
+    set(HAVE_CUBLAS 1) # for config.h
+  else (CUDAToolkit_FOUND)
+    message("Not Found CUDA Toolkit (cuBLAS)")
+  endif (CUDAToolkit_FOUND)
+else (USE_CUBLAS)
+  message("USE_CUBLAS: ${USE_CUBLAS}")
+endif (USE_CUBLAS)
 
 
 # -----------------------------------------------------------------------------
