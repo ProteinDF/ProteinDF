@@ -1,6 +1,11 @@
 #include "tl_dense_symmetric_matrix_cublas.h"
 
+#include <Eigen/Eigenvalues>
+
+#include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <cstddef>
 #include <vector>
 
 #include "tl_cublas.h"
@@ -45,7 +50,55 @@ TlDenseSymmetricMatrix_CuBLAS::~TlDenseSymmetricMatrix_CuBLAS() {}
 TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator=(const TlDenseSymmetricMatrix_CuBLAS& rhs) {
     TlDenseSymmetricMatrix_Eigen::operator=(rhs);
     this->deviceBuffer_.reset();
+    this->numOfUsesAsRhs_ = 0;
+    this->lowRankDone_ = false;
+    this->lowRank_.reset();
     return *this;
+}
+
+std::shared_ptr<const TlCuBlasLowRankFactor> TlDenseSymmetricMatrix_CuBLAS::getLowRankFactorForOperand() const {
+    ++this->numOfUsesAsRhs_;
+    if (this->numOfUsesAsRhs_ < 2) {
+        return std::shared_ptr<const TlCuBlasLowRankFactor>();  // 1 回しか使わない行列では、分解のほうが高くつく
+    }
+    if (!this->lowRankDone_) {
+        this->lowRankDone_ = true;
+
+        const int n = this->getNumOfRows();
+        Eigen::Map<const Eigen::MatrixXd> A(this->data(), n, n);
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A);
+        const Eigen::VectorXd& w = es.eigenvalues();
+        const double maxAbs = std::max(std::abs(w[0]), std::abs(w[n - 1]));
+        const double threshold = 1.0E-12 * maxAbs;
+
+        std::vector<int> pos, neg;
+        for (int i = 0; i < n; ++i) {
+            if (w[i] > threshold) {
+                pos.push_back(i);
+            } else if (w[i] < -threshold) {
+                neg.push_back(i);
+            }
+        }
+        const int r = static_cast<int>(pos.size() + neg.size());
+        if (r > 0 && 2 * r <= n) {  // ランクが N の半分以下のときだけ得をする(4 N^2 r < 2 * 2 N^3)
+            std::vector<double> F(static_cast<std::size_t>(n) * r);
+            std::size_t col = 0;
+            for (std::size_t k = 0; k < pos.size(); ++k, ++col) {
+                const double s = std::sqrt(w[pos[k]]);
+                for (int i = 0; i < n; ++i) F[col * n + i] = s * es.eigenvectors()(i, pos[k]);
+            }
+            for (std::size_t k = 0; k < neg.size(); ++k, ++col) {
+                const double s = std::sqrt(-w[neg[k]]);
+                for (int i = 0; i < n; ++i) F[col * n + i] = s * es.eigenvectors()(i, neg[k]);
+            }
+            TlCuBlasLowRankFactor* pFactor = new TlCuBlasLowRankFactor();
+            pFactor->numPos = static_cast<int>(pos.size());
+            pFactor->numNeg = static_cast<int>(neg.size());
+            pFactor->F = TlCuBlas::getInstance().upload(&(F[0]), F.size());
+            this->lowRank_.reset(pFactor);
+        }
+    }
+    return this->lowRank_;
 }
 
 std::shared_ptr<TlCuBlasBuffer> TlDenseSymmetricMatrix_CuBLAS::getDeviceBuffer() const {
@@ -64,23 +117,22 @@ const TlDenseGeneralMatrix_CuBLAS TlDenseSymmetricMatrix_CuBLAS::operator*(const
     const int k = this->getNumOfCols();
     std::shared_ptr<TlCuBlasBuffer> a = this->getDeviceBuffer();
     std::shared_ptr<TlCuBlasBuffer> b = rhs.getDeviceBuffer();
-    return TlDenseGeneralMatrix_CuBLAS(m, n, TlCuBlas::getInstance().dgemm(m, n, k, *a, *b));
+    return TlDenseGeneralMatrix_CuBLAS(m, n, a, b, rhs.getLowRankFactorForOperand());
 }
 
 TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs) {
     const int n = this->getNumOfRows();
     assert(rhs.getNumOfRows() == n);
     assert(rhs.getNumOfCols() == n);
-    std::vector<double> c(rhs.getBuffer()->size());
-    TlCuBlas::getInstance().download(*(rhs.getBuffer()), &(c[0]));
+    const std::size_t numOfElements = rhs.getBuffer()->size();
+    const double* c = TlCuBlas::getInstance().downloadToStaging(*(rhs.getBuffer()));
 
+    // 対称行列どうしの積は、丸め誤差を除いて対称。Eigen 版の `K += l * P * l` と同じく、そのまま加える。
     double* p = this->data();
-    for (int j = 0; j < n; ++j) {
-        for (int i = 0; i < n; ++i) {
-            // 対称化して加える(列優先)
-            p[static_cast<std::size_t>(j) * n + i] +=
-                0.5 * (c[static_cast<std::size_t>(j) * n + i] + c[static_cast<std::size_t>(i) * n + j]);
-        }
+    const std::ptrdiff_t size = static_cast<std::ptrdiff_t>(numOfElements);
+#pragma omp parallel for
+    for (std::ptrdiff_t i = 0; i < size; ++i) {
+        p[i] += c[i];
     }
     this->deviceBuffer_.reset();
     return *this;

@@ -42,6 +42,8 @@ struct TlCuBlas::Impl {
     std::size_t sizeA;  // 確保済みの要素数
     std::size_t sizeB;
     std::size_t sizeC;
+    double* staging = NULL;  // ピン留めのホストメモリ
+    std::size_t stagingSize = 0;
     std::multimap<std::size_t, double*> pool;  // 解放済みの GPU 配列(要素数 -> ポインタ)
 };
 
@@ -58,6 +60,7 @@ TlCuBlas::~TlCuBlas() {
         cudaFree(this->pImpl_->dA);
         cudaFree(this->pImpl_->dB);
         cudaFree(this->pImpl_->dC);
+        cudaFreeHost(this->pImpl_->staging);
         for (std::multimap<std::size_t, double*>::iterator it = this->pImpl_->pool.begin();
              it != this->pImpl_->pool.end(); ++it) {
             cudaFree(it->second);
@@ -199,4 +202,28 @@ std::shared_ptr<TlCuBlasBuffer> TlCuBlas::dgemm(const int m, const int n, const 
                                  CUDA_R_64F, m, B.get(), CUDA_R_64F, k, &beta, C->get(), CUDA_R_64F, m,
                                  computeType, CUBLAS_GEMM_DEFAULT));
     return C;
+}
+
+void TlCuBlas::gemm(const bool transA, const bool transB, const int m, const int n, const int k, const double alpha,
+                    const double* dA, const int lda, const double* dB, const int ldb, const double beta, double* dC,
+                    const int ldc) {
+    this->initialize();
+    const cublasComputeType_t computeType =
+        this->isEmulation_ ? CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT : CUBLAS_COMPUTE_64F;
+    TL_CUBLAS_CHECK(cublasGemmEx(this->pImpl_->handle, transA ? CUBLAS_OP_T : CUBLAS_OP_N,
+                                 transB ? CUBLAS_OP_T : CUBLAS_OP_N, m, n, k, &alpha, dA, CUDA_R_64F, lda, dB,
+                                 CUDA_R_64F, ldb, &beta, dC, CUDA_R_64F, ldc, computeType, CUBLAS_GEMM_DEFAULT));
+}
+
+const double* TlCuBlas::downloadToStaging(const TlCuBlasBuffer& buffer) {
+    this->initialize();
+    Impl& impl = *(this->pImpl_);
+    if (buffer.size() > impl.stagingSize) {
+        TL_CUDA_CHECK(cudaFreeHost(impl.staging));
+        impl.staging = NULL;
+        TL_CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&impl.staging), buffer.size() * sizeof(double)));
+        impl.stagingSize = buffer.size();
+    }
+    TL_CUDA_CHECK(cudaMemcpy(impl.staging, buffer.get(), buffer.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    return impl.staging;
 }
