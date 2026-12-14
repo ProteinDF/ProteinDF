@@ -7,6 +7,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -41,6 +42,7 @@ struct TlCuBlas::Impl {
     std::size_t sizeA;  // 確保済みの要素数
     std::size_t sizeB;
     std::size_t sizeC;
+    std::multimap<std::size_t, double*> pool;  // 解放済みの GPU 配列(要素数 -> ポインタ)
 };
 
 TlCuBlas& TlCuBlas::getInstance() {
@@ -56,6 +58,10 @@ TlCuBlas::~TlCuBlas() {
         cudaFree(this->pImpl_->dA);
         cudaFree(this->pImpl_->dB);
         cudaFree(this->pImpl_->dC);
+        for (std::multimap<std::size_t, double*>::iterator it = this->pImpl_->pool.begin();
+             it != this->pImpl_->pool.end(); ++it) {
+            cudaFree(it->second);
+        }
     }
     delete this->pImpl_;
     this->pImpl_ = NULL;
@@ -139,4 +145,58 @@ void TlCuBlas::dgemm(const int m, const int n, const int k, const double* pA, co
                                  impl.dC, CUDA_R_64F, m, computeType, CUBLAS_GEMM_DEFAULT));
 
     TL_CUDA_CHECK(cudaMemcpy(pC, impl.dC, sizeC * sizeof(double), cudaMemcpyDeviceToHost));
+}
+
+// ---------------------------------------------------------------------------
+// device buffers
+// ---------------------------------------------------------------------------
+double* TlCuBlas::allocate(const std::size_t n) {
+    this->initialize();
+    Impl& impl = *(this->pImpl_);
+    std::multimap<std::size_t, double*>::iterator it = impl.pool.find(n);
+    if (it != impl.pool.end()) {
+        double* p = it->second;
+        impl.pool.erase(it);
+        return p;
+    }
+    double* p = NULL;
+    TL_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&p), n * sizeof(double)));
+    return p;
+}
+
+void TlCuBlas::release(double* p, const std::size_t n) {
+    if (p != NULL) {
+        this->pImpl_->pool.insert(std::make_pair(n, p));
+    }
+}
+
+TlCuBlasBuffer::TlCuBlasBuffer(const std::size_t numOfElements)
+    : ptr_(TlCuBlas::getInstance().allocate(numOfElements)), size_(numOfElements) {}
+
+TlCuBlasBuffer::~TlCuBlasBuffer() {
+    TlCuBlas::getInstance().release(this->ptr_, this->size_);
+}
+
+std::shared_ptr<TlCuBlasBuffer> TlCuBlas::upload(const double* pHost, const std::size_t n) {
+    std::shared_ptr<TlCuBlasBuffer> buf(new TlCuBlasBuffer(n));
+    TL_CUDA_CHECK(cudaMemcpy(buf->get(), pHost, n * sizeof(double), cudaMemcpyHostToDevice));
+    return buf;
+}
+
+void TlCuBlas::download(const TlCuBlasBuffer& buffer, double* pHost) {
+    TL_CUDA_CHECK(cudaMemcpy(pHost, buffer.get(), buffer.size() * sizeof(double), cudaMemcpyDeviceToHost));
+}
+
+std::shared_ptr<TlCuBlasBuffer> TlCuBlas::dgemm(const int m, const int n, const int k, const TlCuBlasBuffer& A,
+                                                const TlCuBlasBuffer& B) {
+    this->initialize();
+    std::shared_ptr<TlCuBlasBuffer> C(new TlCuBlasBuffer(static_cast<std::size_t>(m) * n));
+    const double alpha = 1.0;
+    const double beta = 0.0;
+    const cublasComputeType_t computeType =
+        this->isEmulation_ ? CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT : CUBLAS_COMPUTE_64F;
+    TL_CUBLAS_CHECK(cublasGemmEx(this->pImpl_->handle, CUBLAS_OP_N, CUBLAS_OP_N, m, n, k, &alpha, A.get(),
+                                 CUDA_R_64F, m, B.get(), CUDA_R_64F, k, &beta, C->get(), CUDA_R_64F, m,
+                                 computeType, CUBLAS_GEMM_DEFAULT));
+    return C;
 }
