@@ -1,5 +1,7 @@
 #include "tl_dense_matrix_mmap_object.h"
 
+#include <algorithm>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -264,11 +266,28 @@ std::vector<double> TlDenseMatrixMmapObject::getRowVector(const index_type row) 
     return answer;
 }
 
+bool TlDenseMatrixMmapObject::isColumnContiguous(const index_type col, const index_type length) const {
+    if (length <= 1) {
+        return true;
+    }
+    const size_type first = this->getIndex(0, col);
+    return (this->getIndex(1, col) == first + 1) && (this->getIndex(length - 1, col) == first + static_cast<size_type>(length - 1));
+}
+
 std::vector<double> TlDenseMatrixMmapObject::getColVector(const index_type col) const {
     assert((0 <= col) && (col < this->getNumOfCols()));
 
     const index_type numOfRows = this->getNumOfRows();
     std::vector<double> answer(numOfRows);
+
+    if (this->isColumnContiguous(col, numOfRows)) {
+        // 列がメモリ上で連続している(列優先)ときは、まとめてコピーする
+        if (numOfRows > 0) {
+            std::copy(this->dataBegin_ + this->getIndex(0, col), this->dataBegin_ + this->getIndex(0, col) + numOfRows,
+                      answer.begin());
+        }
+        return answer;
+    }
 
 #pragma omp parallel for schedule(runtime)
     for (index_type i = 0; i < numOfRows; ++i) {
@@ -297,6 +316,13 @@ std::size_t TlDenseMatrixMmapObject::getColVector(const index_type col, double* 
 
     const std::size_t numOfRows = this->getNumOfRows();
     const std::size_t copyCount = std::min(count, numOfRows);
+
+    if (this->isColumnContiguous(col, static_cast<index_type>(copyCount))) {
+        if (copyCount > 0) {
+            std::copy(this->dataBegin_ + this->getIndex(0, col), this->dataBegin_ + this->getIndex(0, col) + copyCount, pBuf);
+        }
+        return copyCount;
+    }
 
 #pragma omp parallel for schedule(runtime)
     for (std::size_t i = 0; i < copyCount; ++i) {
