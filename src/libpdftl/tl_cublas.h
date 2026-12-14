@@ -59,6 +59,16 @@ public:
     std::shared_ptr<TlCuBlasBuffer> dgemm(const int m, const int n, const int k, const TlCuBlasBuffer& A,
                                           const TlCuBlasBuffer& B);
 
+    /// GPU の配列を、ライブラリ内のピン留めメモリ(使い回す)へ戻し、そのポインタを返す。
+    /// 次に呼ぶまで有効。毎回ホストのメモリを確保し直す(ページフォルト)コストを避ける。
+    const double* downloadToStaging(const TlCuBlasBuffer& buffer);
+
+    /// 低レベルの gemm: C = alpha * op(A) * op(B) + beta * C。すべて GPU 上のポインタ(列優先)。
+    /// op は転置の有無。op(A) は m x k、op(B) は k x n。
+    void gemm(const bool transA, const bool transB, const int m, const int n, const int k, const double alpha,
+              const double* dA, const int lda, const double* dB, const int ldb, const double beta, double* dC,
+              const int ldc);
+
     /// GPU のメモリのプール(TlCuBlasBuffer が使う)
     double* allocate(const std::size_t n);
     void release(double* p, const std::size_t n);

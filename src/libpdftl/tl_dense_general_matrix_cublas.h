@@ -12,6 +12,14 @@
 
 class TlDenseSymmetricMatrix_CuBLAS;
 
+/// 対称行列 P の低ランク分解 P = F+ F+^T - F-^T F- (固有値分解で、絶対値の小さい固有値を落としたもの)。
+/// F は N x (numPos + numNeg) で、正の固有値の列(sqrt(λ) u)が先、負の固有値の列(sqrt(|λ|) u)が後。GPU 上。
+struct TlCuBlasLowRankFactor {
+    int numPos;
+    int numNeg;
+    std::shared_ptr<TlCuBlasBuffer> F;
+};
+
 /// GPU 上にだけある一般行列(行列積の途中結果)。
 ///
 /// `TlDenseSymmetricMatrix_CuBLAS` どうしの積の結果を、ホストに戻さずに GPU に置いたまま、次の行列積や
@@ -22,15 +30,20 @@ public:
     TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols,
                                 const std::shared_ptr<TlCuBlasBuffer>& buffer);
 
+    /// 積 lhs * rhs を、まだ計算していない形で持つ。`factor` があり、続く積の右辺が lhs と同じ行列なら、
+    /// lhs * P * lhs を (lhs F)(lhs F)^T(F は P の低ランク因子)として計算する。それ以外は普通の積。
+    TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols, const std::shared_ptr<TlCuBlasBuffer>& lhs,
+                                const std::shared_ptr<TlCuBlasBuffer>& rhs,
+                                const std::shared_ptr<const TlCuBlasLowRankFactor>& factor);
+
     int getNumOfRows() const {
         return this->numOfRows_;
     }
     int getNumOfCols() const {
         return this->numOfCols_;
     }
-    const std::shared_ptr<TlCuBlasBuffer>& getBuffer() const {
-        return this->buffer_;
-    }
+    /// 要素の GPU バッファ(積が未計算なら、ここで計算する)
+    const std::shared_ptr<TlCuBlasBuffer>& getBuffer() const;
 
     /// GPU 上の積
     const TlDenseGeneralMatrix_CuBLAS operator*(const TlDenseSymmetricMatrix_CuBLAS& rhs) const;
@@ -41,7 +54,11 @@ public:
 private:
     int numOfRows_;
     int numOfCols_;
-    std::shared_ptr<TlCuBlasBuffer> buffer_;
+    mutable std::shared_ptr<TlCuBlasBuffer> buffer_;
+    // 積が未計算のときの材料
+    std::shared_ptr<TlCuBlasBuffer> lhs_;
+    std::shared_ptr<TlCuBlasBuffer> rhs_;
+    std::shared_ptr<const TlCuBlasLowRankFactor> factor_;
 };
 
 #endif  // TL_DENSE_GENERAL_MATRIX_CUBLAS_H

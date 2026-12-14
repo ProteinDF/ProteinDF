@@ -17,6 +17,8 @@
 /// 行列積の相手(オペランド)にした行列は、最初に使われたときに GPU へ写し、そのコピーを使い回す
 /// (`K += l * P * l` の `l` を 2 回目以降、`P` を CV の数だけ繰り返し写さない)。
 /// 前提: オペランドとして使い始めた後は、その行列の値を変更しない(代入・コピーではコピーを破棄する)。
+/// `P` が積の右辺として 2 回以上使われると、`P` を固有値分解して低ランクの因子 F(絶対値の小さい固有値は落とす)を作り、
+/// `l * P * l` を `(l F)(l F)^T`(負の固有値の分は引く)で計算する。ランクが小さい(占有軌道の数など)ほど演算量が減る。
 /// `l * P` の結果は GPU に置いたまま(`TlDenseGeneralMatrix_CuBLAS`)次の積に渡し、`K += ...` の時点でホストへ戻す。
 ///
 /// 要素の保持・入出力・加減算などは `TlDenseSymmetricMatrix_Eigen`(ホスト側。Eigen は同梱のヘッダで使えるので、
@@ -48,14 +50,21 @@ public:
     const TlDenseGeneralMatrix_CuBLAS operator*(const TlDenseSymmetricMatrix_CuBLAS& rhs) const;
 
     using TlDenseSymmetricMatrix_Eigen::operator+=;
-    /// GPU 上の積の結果を(対称化して)加える。ここでホストへ戻す。
+    /// GPU 上の積の結果を加える。ここでホストへ戻す。
     TlDenseSymmetricMatrix_CuBLAS& operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs);
 
     /// GPU 上のコピー(未作成なら作る)
     std::shared_ptr<TlCuBlasBuffer> getDeviceBuffer() const;
 
 private:
+    /// 積の右辺として 2 回目以降に使われたとき、低ランク因子(使える場合のみ)を返す。それ以外は NULL。
+    std::shared_ptr<const TlCuBlasLowRankFactor> getLowRankFactorForOperand() const;
+
+private:
     mutable std::shared_ptr<TlCuBlasBuffer> deviceBuffer_;
+    mutable int numOfUsesAsRhs_ = 0;
+    mutable bool lowRankDone_ = false;
+    mutable std::shared_ptr<const TlCuBlasLowRankFactor> lowRank_;
 };
 
 // ---------------------------------------------------------------------------
