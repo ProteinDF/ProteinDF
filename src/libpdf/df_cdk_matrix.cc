@@ -39,6 +39,7 @@
 #endif  // HAVE_VIENNACL
 
 #ifdef HAVE_CUBLAS
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 
@@ -61,6 +62,13 @@ DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
             isEmulation = (*this->pPdfParam_)["cublas/emulation"].getBoolean();
         }
         TlCuBlas::getInstance().setEmulation(isEmulation);
+
+        // cublas/memory_limit: このプログラムが GPU に確保してよい量(MiB)。0(既定)なら GPU の空きまで
+        int memoryLimitMiB = 0;
+        if (!(*this->pPdfParam_)["cublas/memory_limit"].getStr().empty()) {
+            memoryLimitMiB = (*this->pPdfParam_)["cublas/memory_limit"].getInt();
+        }
+        TlCuBlas::getInstance().setMemoryLimit(static_cast<std::size_t>(std::max(0, memoryLimitMiB)) << 20);
 
         // GPU が使えないときは、計算の途中ではなく、ここで止める
         try {
@@ -189,11 +197,36 @@ void DfCdkMatrix::getK() {
                 this->log_.warn("linear_algebra_package/K = cublas is used only for K_engine = CD with sparse_matrix_level = 0.");
             }
             try {
+                // GPU メモリの見積もりと事前チェック(計算の途中ではなく、ここで止める)
+                const double mibPerMatrix = 8.0 * this->m_nNumOfAOs * this->m_nNumOfAOs / (1024.0 * 1024.0);
+                std::size_t freeBytes = 0;
+                std::size_t totalBytes = 0;
+                TlCuBlas::getInstance().getDeviceMemory(&freeBytes, &totalBytes);
+                const double freeMiB = freeBytes / (1024.0 * 1024.0);
+                const double limitMiB = TlCuBlas::getInstance().getMemoryLimit() / (1024.0 * 1024.0);
+                const double availMiB = (limitMiB > 0.0) ? std::min(limitMiB, freeMiB) : freeMiB;
+                this->log_.info(TlUtils::format(
+                    "cuBLAS GPU memory: N x N matrix = %.0f MiB; needs about %.0f MiB (low-rank P) to %.0f MiB (full-rank P); "
+                    "GPU free %.0f MiB / %.0f MiB; limit %s",
+                    mibPerMatrix, 2.0 * mibPerMatrix, 4.0 * mibPerMatrix, freeMiB, totalBytes / (1024.0 * 1024.0),
+                    (limitMiB > 0.0) ? TlUtils::format("%.0f MiB", limitMiB).c_str() : "none"));
+                if (2.0 * mibPerMatrix > availMiB) {
+                    const std::string msg = TlUtils::format(
+                        "cuBLAS: not enough GPU memory for N_AO = %d: needs at least %.0f MiB, available %.0f MiB "
+                        "(GPU free %.0f MiB, cublas/memory_limit %s). Use another linear_algebra_package/K.",
+                        this->m_nNumOfAOs, 2.0 * mibPerMatrix, availMiB, freeMiB,
+                        (limitMiB > 0.0) ? TlUtils::format("%.0f MiB", limitMiB).c_str() : "unset");
+                    this->log_.critical(msg);
+                    CnErr.abort(msg);
+                }
+
                 this->getK_runType<TlDenseSymmetricMatrix_CuBLAS,
                                    TlDenseVector_Eigen,
                                    TlSparseGeneralMatrix_Eigen,
                                    TlDenseSymmetricMatrix_Eigen,
                                    TlDenseSymmetricMatrix_CuBLAS>();
+                this->log_.info(TlUtils::format("cuBLAS GPU memory: peak %.0f MiB allocated by this program (cuBLAS workspace not included)",
+                                                TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0)));
             } catch (const std::runtime_error& e) {
                 this->log_.critical(e.what());
                 CnErr.abort(e.what());

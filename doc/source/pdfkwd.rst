@@ -70,6 +70,18 @@
   "values", "(yes|no)"
 
 
+* cublas/memory_limit
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/memory_limit"
+  "explanation", "linear_algebra_package/K = cublas のとき、cuBLASがGPUに確保してよい量(MiB)。0なら上限なし(GPUの空きまで)。足りないときは、計算を始める前にエラーで止まる"
+  "default", "0"
+  "values", "(integer)"
+
+
 * scalapack_block_size
 
 .. csv-table::

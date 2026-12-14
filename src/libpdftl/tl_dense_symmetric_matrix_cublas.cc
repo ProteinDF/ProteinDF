@@ -116,8 +116,13 @@ const TlDenseGeneralMatrix_CuBLAS TlDenseSymmetricMatrix_CuBLAS::operator*(const
     const int n = rhs.getNumOfCols();
     const int k = this->getNumOfCols();
     std::shared_ptr<TlCuBlasBuffer> a = this->getDeviceBuffer();
-    std::shared_ptr<TlCuBlasBuffer> b = rhs.getDeviceBuffer();
-    return TlDenseGeneralMatrix_CuBLAS(m, n, a, b, rhs.getLowRankFactorForOperand());
+    const std::shared_ptr<const TlCuBlasLowRankFactor> factor = rhs.getLowRankFactorForOperand();
+    if (factor) {
+        // 低ランク因子があれば、P そのものの GPU コピーは要らない(GPU のメモリを N x N 1 枚ぶん節約する)
+        rhs.deviceBuffer_.reset();
+        return TlDenseGeneralMatrix_CuBLAS(m, n, a, std::shared_ptr<TlCuBlasBuffer>(), factor);
+    }
+    return TlDenseGeneralMatrix_CuBLAS(m, n, a, rhs.getDeviceBuffer(), factor);
 }
 
 TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs) {
