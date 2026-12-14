@@ -1,0 +1,47 @@
+#ifndef TL_DENSE_SYMMETRIC_MATRIX_CUBLAS_H
+#define TL_DENSE_SYMMETRIC_MATRIX_CUBLAS_H
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif  // HAVE_CONFIG_H
+
+#include "tl_dense_general_matrix_eigen.h"
+#include "tl_dense_symmetric_matrix_eigen.h"
+
+/// 行列積だけを cuBLAS(GPU)で行う対称行列。
+///
+/// 要素の保持・入出力・加減算などは `TlDenseSymmetricMatrix_Eigen`(ホスト側。Eigen は同梱のヘッダで使えるので、
+/// LAPACK・BLAS には依存しない)をそのまま使い、
+/// 行列積 `operator*` だけを `TlCuBlas::dgemm()` に置き換える。
+/// `DfCdkMatrix` の K 行列の組み立て(`K += l * P * l`)の一時行列(`TempDenseSymmetricMatrix`)に使う。
+class TlDenseSymmetricMatrix_CuBLAS : public TlDenseSymmetricMatrix_Eigen {
+    // ---------------------------------------------------------------------------
+    // constructor & destructor
+    // ---------------------------------------------------------------------------
+public:
+    explicit TlDenseSymmetricMatrix_CuBLAS(const TlMatrixObject::index_type dim = 1);
+    TlDenseSymmetricMatrix_CuBLAS(const TlDenseSymmetricMatrix_CuBLAS& rhs);
+    TlDenseSymmetricMatrix_CuBLAS(const TlDenseSymmetricMatrix_Eigen& rhs);
+    TlDenseSymmetricMatrix_CuBLAS(const TlDenseGeneralMatrix_Eigen& rhs);
+
+    virtual ~TlDenseSymmetricMatrix_CuBLAS();
+
+    // ---------------------------------------------------------------------------
+    // operators
+    // ---------------------------------------------------------------------------
+public:
+    TlDenseSymmetricMatrix_CuBLAS& operator=(const TlDenseSymmetricMatrix_CuBLAS& rhs);
+
+    /// 対称行列どうしの積(結果は一般に対称ではない)
+    const TlDenseGeneralMatrix_Eigen operator*(const TlDenseSymmetricMatrix_Eigen& rhs) const;
+};
+
+// ---------------------------------------------------------------------------
+// arithmetic
+// ---------------------------------------------------------------------------
+TlDenseGeneralMatrix_Eigen operator*(const TlDenseGeneralMatrix_Eigen& mat1,
+                                      const TlDenseSymmetricMatrix_CuBLAS& mat2);
+TlDenseGeneralMatrix_Eigen operator*(const TlDenseSymmetricMatrix_CuBLAS& mat1,
+                                      const TlDenseGeneralMatrix_Eigen& mat2);
+
+#endif  // TL_DENSE_SYMMETRIC_MATRIX_CUBLAS_H

@@ -15,6 +15,7 @@
 
 #cmakedefine HAVE_OPENCL
 #cmakedefine HAVE_VIENNACL
+#cmakedefine HAVE_CUBLAS
 
 #cmakedefine HAVE_LIBCINT
 

@@ -470,6 +470,13 @@ void DfObject::updateLinearAlgebraPackageParam(const std::string& keyword) {
     }
 #endif  // HAVE_VIENNACL
 
+#ifdef HAVE_CUBLAS
+    // linear_algebra_package/K = cublas でだけ使える(K 行列の組み立てだけを cuBLAS にする)
+    if (linearAlgebraPackage == "CUBLAS") {
+        this->linearAlgebraPackage_ = DfObject::LAP_CUBLAS;
+    }
+#endif  // HAVE_CUBLAS
+
 #ifdef HAVE_SCALAPACK
     if (linearAlgebraPackage == "SCALAPACK") {
         this->linearAlgebraPackage_ = DfObject::LAP_SCALAPACK;
