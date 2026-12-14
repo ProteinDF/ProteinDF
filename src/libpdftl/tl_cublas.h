@@ -69,6 +69,22 @@ public:
               const double* dA, const int lda, const double* dB, const int ldb, const double beta, double* dC,
               const int ldc);
 
+    /// GPU のメモリ(空き・全体、バイト)
+    void getDeviceMemory(std::size_t* pFree, std::size_t* pTotal);
+
+    /// このライブラリが GPU に確保してよい量の上限(バイト)。0 なら上限なし(GPU の空きまで)。
+    /// 超える確保は、プールを空にしてから、それでも超えるなら、メモリ不足のエラー(std::runtime_error)にする。
+    void setMemoryLimit(const std::size_t bytes);
+    std::size_t getMemoryLimit() const;
+
+    /// このライブラリが確保した GPU メモリ(バイト。プールに残っている分を含む)と、そのピーク。
+    /// cuBLAS 自身の作業領域は含まない。
+    std::size_t getAllocatedBytes() const;
+    std::size_t getPeakBytes() const;
+
+    /// プールに残っている(使っていない)GPU メモリを解放する
+    void trimPool();
+
     /// GPU のメモリのプール(TlCuBlasBuffer が使う)
     double* allocate(const std::size_t n);
     void release(double* p, const std::size_t n);

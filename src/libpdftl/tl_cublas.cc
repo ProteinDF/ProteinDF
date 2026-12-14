@@ -7,9 +7,11 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 namespace {
 void checkCuda(const cudaError_t status, const char* pFile, const int line) {
@@ -44,6 +46,9 @@ struct TlCuBlas::Impl {
     std::size_t sizeC;
     double* staging = NULL;  // ピン留めのホストメモリ
     std::size_t stagingSize = 0;
+    std::size_t memoryLimit = 0;
+    std::size_t allocatedBytes = 0;  // cudaMalloc 済みの量(プールの分を含む)
+    std::size_t peakBytes = 0;
     std::multimap<std::size_t, double*> pool;  // 解放済みの GPU 配列(要素数 -> ポインタ)
 };
 
@@ -153,6 +158,14 @@ void TlCuBlas::dgemm(const int m, const int n, const int k, const double* pA, co
 // ---------------------------------------------------------------------------
 // device buffers
 // ---------------------------------------------------------------------------
+namespace {
+std::string mib(const std::size_t bytes) {
+    std::ostringstream ss;
+    ss << (bytes >> 20) << " MiB";
+    return ss.str();
+}
+}  // namespace
+
 double* TlCuBlas::allocate(const std::size_t n) {
     this->initialize();
     Impl& impl = *(this->pImpl_);
@@ -162,9 +175,67 @@ double* TlCuBlas::allocate(const std::size_t n) {
         impl.pool.erase(it);
         return p;
     }
+
+    const std::size_t bytes = n * sizeof(double);
+    if ((impl.memoryLimit > 0) && (impl.allocatedBytes + bytes > impl.memoryLimit)) {
+        this->trimPool();  // 使っていない分を返してから、もう一度確かめる
+        if (impl.allocatedBytes + bytes > impl.memoryLimit) {
+            std::ostringstream ss;
+            ss << "cuBLAS: GPU memory limit (cublas/memory_limit = " << mib(impl.memoryLimit) << ") exceeded: in use "
+               << mib(impl.allocatedBytes) << ", requested " << mib(bytes) << ".";
+            throw std::runtime_error(ss.str());
+        }
+    }
+
     double* p = NULL;
-    TL_CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&p), n * sizeof(double)));
+    cudaError_t status = cudaMalloc(reinterpret_cast<void**>(&p), bytes);
+    if (status == cudaErrorMemoryAllocation) {
+        this->trimPool();
+        status = cudaMalloc(reinterpret_cast<void**>(&p), bytes);
+    }
+    if (status == cudaErrorMemoryAllocation) {
+        std::size_t freeBytes = 0;
+        std::size_t totalBytes = 0;
+        cudaMemGetInfo(&freeBytes, &totalBytes);
+        std::ostringstream ss;
+        ss << "cuBLAS: out of GPU memory: requested " << mib(bytes) << ", in use by this process " << mib(impl.allocatedBytes)
+           << ", GPU free " << mib(freeBytes) << " / " << mib(totalBytes) << ".";
+        throw std::runtime_error(ss.str());
+    }
+    TL_CUDA_CHECK(status);
+    impl.allocatedBytes += bytes;
+    impl.peakBytes = std::max(impl.peakBytes, impl.allocatedBytes);
     return p;
+}
+
+void TlCuBlas::trimPool() {
+    Impl& impl = *(this->pImpl_);
+    for (std::multimap<std::size_t, double*>::iterator it = impl.pool.begin(); it != impl.pool.end(); ++it) {
+        cudaFree(it->second);
+        impl.allocatedBytes -= it->first * sizeof(double);
+    }
+    impl.pool.clear();
+}
+
+void TlCuBlas::getDeviceMemory(std::size_t* pFree, std::size_t* pTotal) {
+    this->initialize();
+    TL_CUDA_CHECK(cudaMemGetInfo(pFree, pTotal));
+}
+
+void TlCuBlas::setMemoryLimit(const std::size_t bytes) {
+    this->pImpl_->memoryLimit = bytes;
+}
+
+std::size_t TlCuBlas::getMemoryLimit() const {
+    return this->pImpl_->memoryLimit;
+}
+
+std::size_t TlCuBlas::getAllocatedBytes() const {
+    return this->pImpl_->allocatedBytes;
+}
+
+std::size_t TlCuBlas::getPeakBytes() const {
+    return this->pImpl_->peakBytes;
 }
 
 void TlCuBlas::release(double* p, const std::size_t n) {

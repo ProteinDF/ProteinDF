@@ -40,6 +40,13 @@
     description: use FP64 emulation on integer Tensor Cores in cuBLAS matrix products (linear_algebra_package/K = cublas)
     hidden: false
     syntax: (yes|no)
+- keyword: cublas/memory_limit
+  property:
+    default: '0'
+    desc_jp: cuBLASがGPUに確保してよい量(MiB)。0なら上限なし(GPUの空きまで)。足りないときは計算を始める前にエラーで止まる(linear_algebra_package/K = cublas のとき)
+    description: upper limit (MiB) of GPU memory allocated by cuBLAS. 0 means no limit (up to the free memory of the GPU). The run stops before the calculation if it is not enough (linear_algebra_package/K = cublas)
+    hidden: false
+    syntax: (integer)
 - keyword: scalapack_block_size
   property:
     default: '64'
