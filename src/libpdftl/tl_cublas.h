@@ -101,6 +101,9 @@ public:
     /// (leading dimension = numOfRows)に写す
     void uploadRows(double* dDst, const double* pHost, const int n, const int firstRow, const int numOfRows);
 
+    /// cudaMalloc の回数、プールからの再利用の回数、プールを空にした回数(診断用)
+    std::string getAllocationReport() const;
+
     /// プールに残っている(使っていない)GPU メモリを解放する
     void trimPool();
 

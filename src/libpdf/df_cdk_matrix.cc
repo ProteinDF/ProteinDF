@@ -234,6 +234,7 @@ void DfCdkMatrix::getK() {
                                                 TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0),
                                                 TlCuBlas::getInstance().getTileCount(), TlCuBlas::getInstance().getMaxTileSize()));
                 this->log_.info(TlCuBlas::getInstance().getFactorReport());
+                this->log_.info(TlCuBlas::getInstance().getAllocationReport());
             } catch (const std::runtime_error& e) {
                 this->log_.critical(e.what());
                 CnErr.abort(e.what());
