@@ -48,6 +48,7 @@ struct TlCuBlas::Impl {
     std::size_t stagingSize = 0;
     int maxTileSize = 4096;
     long tileCount = 0;
+    long numMalloc = 0, numReuse = 0, numTrim = 0;
     long numCholesky = 0, numEigen = 0, rankCholesky = 0, rankEigen = 0;
     double secCholesky = 0.0, secEigen = 0.0;
     std::size_t memoryLimit = 0;
@@ -177,6 +178,7 @@ double* TlCuBlas::allocate(const std::size_t n) {
     if (it != impl.pool.end()) {
         double* p = it->second;
         impl.pool.erase(it);
+        ++impl.numReuse;
         return p;
     }
 
@@ -207,6 +209,7 @@ double* TlCuBlas::allocate(const std::size_t n) {
         throw std::runtime_error(ss.str());
     }
     TL_CUDA_CHECK(status);
+    ++impl.numMalloc;
     impl.allocatedBytes += bytes;
     impl.peakBytes = std::max(impl.peakBytes, impl.allocatedBytes);
     return p;
@@ -214,6 +217,9 @@ double* TlCuBlas::allocate(const std::size_t n) {
 
 void TlCuBlas::trimPool() {
     Impl& impl = *(this->pImpl_);
+    if (!impl.pool.empty()) {
+        ++impl.numTrim;
+    }
     for (std::multimap<std::size_t, double*>::iterator it = impl.pool.begin(); it != impl.pool.end(); ++it) {
         cudaFree(it->second);
         impl.allocatedBytes -= it->first * sizeof(double);
@@ -364,5 +370,13 @@ std::string TlCuBlas::getFactorReport() const {
        << (impl.numCholesky > 0 ? impl.rankCholesky / impl.numCholesky : 0) << ", " << impl.secCholesky
        << " s), eigen decomposition " << impl.numEigen << " times (mean rank "
        << (impl.numEigen > 0 ? impl.rankEigen / impl.numEigen : 0) << ", " << impl.secEigen << " s)";
+    return ss.str();
+}
+
+std::string TlCuBlas::getAllocationReport() const {
+    const Impl& impl = *(this->pImpl_);
+    std::ostringstream ss;
+    ss << "cuBLAS GPU allocations: cudaMalloc " << impl.numMalloc << " times, reused from pool " << impl.numReuse
+       << " times, pool emptied " << impl.numTrim << " times";
     return ss.str();
 }
