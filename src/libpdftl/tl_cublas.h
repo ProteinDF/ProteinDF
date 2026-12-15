@@ -90,6 +90,10 @@ public:
     void addTileCount(const long n);
     long getTileCount() const;
 
+    /// P の低ランク因子を作った回数・ランク・時間の統計(診断用)
+    void addFactorStat(const bool byCholesky, const int rank, const double seconds);
+    std::string getFactorReport() const;
+
     /// いま新しく確保できる量(バイト): GPU の空きと、memory_limit から確保済みを引いた量の小さいほう
     std::size_t getAvailableBytes();
 

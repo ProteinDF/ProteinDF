@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
 #include <vector>
 
@@ -24,6 +25,122 @@ TlDenseGeneralMatrix_Eigen gemm(const TlDenseGeneralMatrix_Eigen& A, const TlDen
     TlCuBlas::getInstance().dgemm(m, n, k, &(a[0]), &(b[0]), &(c[0]));
 
     return TlDenseGeneralMatrix_Eigen(m, n, &(c[0]));
+}
+}  // namespace
+
+
+namespace {
+/// ピボット付き不完全コレスキー: P ≈ L L^T(L は n x r、列優先)。P は n x n の全要素(列優先)。
+/// 残りの対角の和が 1e-12 * trace(P) 以下になったら止める。r が n / 2 を超える、対角が負、または検算に通らない
+/// (半正定値でない)ときは false を返す(呼び出し側が固有値分解に切り替える)。費用は約 n * r^2。
+bool pivotedCholesky(const double* P, const int n, std::vector<double>* pL, int* pRank) {
+    const std::size_t N = static_cast<std::size_t>(n);
+    const int maxRank = n / 2;
+    std::vector<double>& L = *pL;
+    L.clear();
+
+    std::vector<double> d(N);
+    double trace0 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        d[i] = P[static_cast<std::size_t>(i) * N + i];
+        trace0 += d[i];
+    }
+    if (!(trace0 > 0.0)) {
+        return false;
+    }
+    const double tolerance = 1.0E-12 * trace0;
+
+    std::vector<double> col(N);
+    int r = 0;
+    for (;; ++r) {
+        double trace = 0.0;
+        int p = 0;
+        double dmax = -1.0;
+        for (int i = 0; i < n; ++i) {
+            trace += d[i];
+            if (d[i] > dmax) {
+                dmax = d[i];
+                p = i;
+            }
+        }
+        if (dmax < -1.0E-10 * trace0) {
+            return false;  // 半正定値でない
+        }
+        if (trace <= tolerance) {
+            break;
+        }
+        if (r >= maxRank) {
+            return false;  // ランクが大きすぎる(低ランクの利点がない)
+        }
+
+        // ピボット列: P[:, p] - L[:, 0:r] * L[p, 0:r]^T(行ブロックごとに並列。L の列を順に読む)
+        L.resize((static_cast<std::size_t>(r) + 1) * N);
+        const double* Pp = P + static_cast<std::size_t>(p) * N;
+        const double scale = 1.0 / std::sqrt(dmax);
+        double* newCol = &(L[static_cast<std::size_t>(r) * N]);
+#pragma omp parallel for schedule(static) if (N * (r + 1) > 200000)
+        for (int block = 0; block < static_cast<int>((N + 255) / 256); ++block) {
+            const std::size_t i0 = static_cast<std::size_t>(block) * 256;
+            const std::size_t i1 = std::min(N, i0 + 256);
+            for (std::size_t i = i0; i < i1; ++i) col[i] = Pp[i];
+            for (int j = 0; j < r; ++j) {
+                const double* Lj = &(L[static_cast<std::size_t>(j) * N]);
+                const double coef = Lj[p];
+                for (std::size_t i = i0; i < i1; ++i) col[i] -= coef * Lj[i];
+            }
+            for (std::size_t i = i0; i < i1; ++i) {
+                newCol[i] = col[i] * scale;
+                d[i] -= newCol[i] * newCol[i];
+            }
+        }
+        d[p] = 0.0;
+    }
+    if (r == 0) {
+        return false;
+    }
+
+    // 検算(ランダムなベクトル z で、P z と L (L^T z) を比べる)。半正定値でない P で、残差のトレースだけが小さい場合を弾く
+    for (int t = 0; t < 3; ++t) {
+        std::vector<double> z(N), pz(N, 0.0), ltz(r, 0.0), lltz(N, 0.0);
+        unsigned long long seed = 88172645463325252ULL + 7919ULL * t;
+        for (std::size_t i = 0; i < N; ++i) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            z[i] = static_cast<double>(seed % 2000001ULL) / 1000000.0 - 1.0;
+        }
+#pragma omp parallel for schedule(static)
+        for (int block = 0; block < static_cast<int>((N + 255) / 256); ++block) {
+            const std::size_t i0 = static_cast<std::size_t>(block) * 256;
+            const std::size_t i1 = std::min(N, i0 + 256);
+            for (std::size_t j = 0; j < N; ++j) {
+                const double zj = z[j];
+                const double* Pj = P + j * N;
+                for (std::size_t i = i0; i < i1; ++i) pz[i] += Pj[i] * zj;
+            }
+        }
+        for (int j = 0; j < r; ++j) {
+            const double* Lj = &(L[static_cast<std::size_t>(j) * N]);
+            double s = 0.0;
+            for (std::size_t i = 0; i < N; ++i) s += Lj[i] * z[i];
+            ltz[j] = s;
+        }
+        for (int j = 0; j < r; ++j) {
+            const double* Lj = &(L[static_cast<std::size_t>(j) * N]);
+            for (std::size_t i = 0; i < N; ++i) lltz[i] += Lj[i] * ltz[j];
+        }
+        double errNorm = 0.0;
+        double refNorm = 0.0;
+        for (std::size_t i = 0; i < N; ++i) {
+            errNorm += (pz[i] - lltz[i]) * (pz[i] - lltz[i]);
+            refNorm += pz[i] * pz[i];
+        }
+        if (!(std::sqrt(errNorm) <= 1.0E-10 * std::sqrt(refNorm))) {
+            return false;
+        }
+    }
+    *pRank = r;
+    return true;
 }
 }  // namespace
 
@@ -70,6 +187,27 @@ std::shared_ptr<const TlCuBlasLowRankFactor> TlDenseSymmetricMatrix_CuBLAS::getL
         this->lowRankDone_ = true;
 
         const int n = this->getNumOfRows();
+        typedef std::chrono::steady_clock Clock;
+        TlCuBlas& cublas = TlCuBlas::getInstance();
+
+        // 1. ピボット付き不完全コレスキー(P が半正定値のとき。費用 n * r^2)
+        {
+            const Clock::time_point t0 = Clock::now();
+            std::vector<double> L;
+            int r = 0;
+            if (pivotedCholesky(this->data(), n, &L, &r)) {
+                TlCuBlasLowRankFactor* pFactor = new TlCuBlasLowRankFactor();
+                pFactor->numPos = r;
+                pFactor->numNeg = 0;
+                pFactor->F = cublas.upload(&(L[0]), static_cast<std::size_t>(n) * r);
+                this->lowRank_.reset(pFactor);
+                cublas.addFactorStat(true, r, std::chrono::duration<double>(Clock::now() - t0).count());
+                return this->lowRank_;
+            }
+        }
+
+        // 2. 固有値分解(P が半正定値でないとき、またはコレスキーが使えないとき。費用 n^3)
+        const Clock::time_point t0 = Clock::now();
         Eigen::Map<const Eigen::MatrixXd> A(this->data(), n, n);
         const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A);
         const Eigen::VectorXd& w = es.eigenvalues();
@@ -99,9 +237,10 @@ std::shared_ptr<const TlCuBlasLowRankFactor> TlDenseSymmetricMatrix_CuBLAS::getL
             TlCuBlasLowRankFactor* pFactor = new TlCuBlasLowRankFactor();
             pFactor->numPos = static_cast<int>(pos.size());
             pFactor->numNeg = static_cast<int>(neg.size());
-            pFactor->F = TlCuBlas::getInstance().upload(&(F[0]), F.size());
+            pFactor->F = cublas.upload(&(F[0]), F.size());
             this->lowRank_.reset(pFactor);
         }
+        cublas.addFactorStat(false, r, std::chrono::duration<double>(Clock::now() - t0).count());
     }
     return this->lowRank_;
 }

@@ -48,6 +48,8 @@ struct TlCuBlas::Impl {
     std::size_t stagingSize = 0;
     int maxTileSize = 4096;
     long tileCount = 0;
+    long numCholesky = 0, numEigen = 0, rankCholesky = 0, rankEigen = 0;
+    double secCholesky = 0.0, secEigen = 0.0;
     std::size_t memoryLimit = 0;
     std::size_t allocatedBytes = 0;  // cudaMalloc 済みの量(プールの分を含む)
     std::size_t peakBytes = 0;
@@ -340,4 +342,27 @@ void TlCuBlas::addTileCount(const long n) {
 
 long TlCuBlas::getTileCount() const {
     return this->pImpl_->tileCount;
+}
+
+void TlCuBlas::addFactorStat(const bool byCholesky, const int rank, const double seconds) {
+    Impl& impl = *(this->pImpl_);
+    if (byCholesky) {
+        ++impl.numCholesky;
+        impl.rankCholesky += rank;
+        impl.secCholesky += seconds;
+    } else {
+        ++impl.numEigen;
+        impl.rankEigen += rank;
+        impl.secEigen += seconds;
+    }
+}
+
+std::string TlCuBlas::getFactorReport() const {
+    const Impl& impl = *(this->pImpl_);
+    std::ostringstream ss;
+    ss << "P factorization: pivoted Cholesky " << impl.numCholesky << " times (mean rank "
+       << (impl.numCholesky > 0 ? impl.rankCholesky / impl.numCholesky : 0) << ", " << impl.secCholesky
+       << " s), eigen decomposition " << impl.numEigen << " times (mean rank "
+       << (impl.numEigen > 0 ? impl.rankEigen / impl.numEigen : 0) << ", " << impl.secEigen << " s)";
+    return ss.str();
 }
