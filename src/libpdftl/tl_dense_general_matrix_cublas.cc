@@ -1,5 +1,6 @@
 #include "tl_dense_general_matrix_cublas.h"
 
+#include <algorithm>
 #include <cassert>
 #include <vector>
 
@@ -15,12 +16,33 @@ TlDenseGeneralMatrix_CuBLAS::TlDenseGeneralMatrix_CuBLAS(const int numOfRows, co
                                                          const std::shared_ptr<const TlCuBlasLowRankFactor>& factor)
     : numOfRows_(numOfRows), numOfCols_(numOfCols), lhs_(lhs), rhs_(rhs), factor_(factor) {}
 
+TlDenseGeneralMatrix_CuBLAS::TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols, const double* hostLhs,
+                                                         const std::shared_ptr<const TlCuBlasLowRankFactor>& factor)
+    : numOfRows_(numOfRows), numOfCols_(numOfCols), factor_(factor), hostLhs_(hostLhs) {}
+
+TlDenseGeneralMatrix_CuBLAS::TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols,
+                                                         const std::shared_ptr<TlCuBlasBuffer>& Y,
+                                                         const std::shared_ptr<const TlCuBlasLowRankFactor>& factor)
+    : numOfRows_(numOfRows), numOfCols_(numOfCols), factor_(factor), Y_(Y) {}
+
 namespace {
-/// Y = lhs * F (N x r)
-std::shared_ptr<TlCuBlasBuffer> multiplyFactor(const int m, const TlCuBlasBuffer& lhs, const TlCuBlasLowRankFactor& factor) {
+/// Y = lhs * F (N x r)。lhs(ホストの N x N)は、GPU に載る大きさの行ブロックに分けて送る
+/// (GPU のメモリは Y と行ブロックだけで、N x N を置かない)。
+std::shared_ptr<TlCuBlasBuffer> multiplyFactor(const int n, const double* hostLhs, const TlCuBlasLowRankFactor& factor) {
+    TlCuBlas& cublas = TlCuBlas::getInstance();
     const int r = factor.numPos + factor.numNeg;
-    std::shared_ptr<TlCuBlasBuffer> Y(new TlCuBlasBuffer(static_cast<std::size_t>(m) * r));
-    TlCuBlas::getInstance().gemm(false, false, m, r, m, 1.0, lhs.get(), m, factor.F->get(), m, 0.0, Y->get(), m);
+    std::shared_ptr<TlCuBlasBuffer> Y(new TlCuBlasBuffer(static_cast<std::size_t>(n) * r));
+
+    // 行ブロックの大きさ: 使える量の 1/4 まで
+    const std::size_t avail = cublas.getAvailableBytes();
+    std::size_t rows = avail / 4 / (static_cast<std::size_t>(n) * sizeof(double));
+    rows = std::max<std::size_t>(1, std::min<std::size_t>(rows, n));
+    for (int i0 = 0; i0 < n; i0 += static_cast<int>(rows)) {
+        const int bi = static_cast<int>(std::min<std::size_t>(rows, n - i0));
+        TlCuBlasBuffer block(static_cast<std::size_t>(bi) * n);
+        cublas.uploadRows(block.get(), hostLhs, n, i0, bi);
+        cublas.gemm(false, false, bi, r, n, 1.0, block.get(), bi, factor.F->get(), n, 0.0, Y->get() + i0, n);
+    }
     return Y;
 }
 
@@ -42,9 +64,12 @@ std::shared_ptr<TlCuBlasBuffer> signedProduct(const int m, const TlCuBlasLowRank
 
 const std::shared_ptr<TlCuBlasBuffer>& TlDenseGeneralMatrix_CuBLAS::getBuffer() const {
     if (!this->buffer_) {
-        if (this->factor_) {
-            // lhs * P を、P の低ランク因子から作る(lhs F F^T)。fast path と同じ近似の P を使う
-            const std::shared_ptr<TlCuBlasBuffer> Y = multiplyFactor(this->numOfRows_, *(this->lhs_), *(this->factor_));
+        if (this->Y_) {
+            // lhs * P * lhs = Y S Y^T
+            this->buffer_ = signedProduct(this->numOfRows_, *(this->factor_), *(this->Y_), *(this->Y_));
+        } else if (this->factor_) {
+            // lhs * P を、P の低ランク因子から作る(lhs F F^T)。タイル化の経路と同じ近似の P を使う
+            const std::shared_ptr<TlCuBlasBuffer> Y = multiplyFactor(this->numOfRows_, this->hostLhs_, *(this->factor_));
             this->buffer_ = signedProduct(this->numOfRows_, *(this->factor_), *Y, *(this->factor_->F));
         } else {
             this->buffer_ = TlCuBlas::getInstance().dgemm(this->numOfRows_, this->numOfCols_, this->numOfCols_,
@@ -59,13 +84,12 @@ const TlDenseGeneralMatrix_CuBLAS TlDenseGeneralMatrix_CuBLAS::operator*(const T
     const int m = this->numOfRows_;
     const int n = rhs.getNumOfCols();
     const int k = this->numOfCols_;
-    std::shared_ptr<TlCuBlasBuffer> b = rhs.getDeviceBuffer();
 
-    if (this->factor_ && !this->buffer_ && (b == this->lhs_)) {
-        // lhs * P * lhs = (lhs F+)(lhs F+)^T - (lhs F-)(lhs F-)^T   (lhs は対称)
-        const std::shared_ptr<TlCuBlasBuffer> Y = multiplyFactor(m, *(this->lhs_), *(this->factor_));
-        return TlDenseGeneralMatrix_CuBLAS(m, n, signedProduct(m, *(this->factor_), *Y, *Y));
+    if (this->factor_ && this->hostLhs_ && (rhs.hostData() == this->hostLhs_)) {
+        // lhs * P * lhs = Y S Y^T (Y = lhs F)。N x N の積は作らない
+        return TlDenseGeneralMatrix_CuBLAS(m, n, multiplyFactor(m, this->hostLhs_, *(this->factor_)), this->factor_);
     }
+    std::shared_ptr<TlCuBlasBuffer> b = rhs.getDeviceBuffer();
     return TlDenseGeneralMatrix_CuBLAS(m, n, TlCuBlas::getInstance().dgemm(m, n, k, *(this->getBuffer()), *b));
 }
 

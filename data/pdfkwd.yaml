@@ -47,6 +47,13 @@
     description: upper limit (MiB) of GPU memory allocated by cuBLAS. 0 means no limit (up to the free memory of the GPU). The run stops before the calculation if it is not enough (linear_algebra_package/K = cublas)
     hidden: false
     syntax: (integer)
+- keyword: cublas/tile_size
+  property:
+    default: '0'
+    desc_jp: cuBLASの低ランク経路のタイルの一辺の上限(テスト用。0なら4096)
+    description: upper limit of the tile size in the low-rank path of cuBLAS (for tests; 0 means 4096)
+    hidden: true
+    syntax: (integer)
 - keyword: scalapack_block_size
   property:
     default: '64'

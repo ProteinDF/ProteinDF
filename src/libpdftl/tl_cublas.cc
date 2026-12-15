@@ -46,6 +46,8 @@ struct TlCuBlas::Impl {
     std::size_t sizeC;
     double* staging = NULL;  // ピン留めのホストメモリ
     std::size_t stagingSize = 0;
+    int maxTileSize = 4096;
+    long tileCount = 0;
     std::size_t memoryLimit = 0;
     std::size_t allocatedBytes = 0;  // cudaMalloc 済みの量(プールの分を含む)
     std::size_t peakBytes = 0;
@@ -297,4 +299,45 @@ const double* TlCuBlas::downloadToStaging(const TlCuBlasBuffer& buffer) {
     }
     TL_CUDA_CHECK(cudaMemcpy(impl.staging, buffer.get(), buffer.size() * sizeof(double), cudaMemcpyDeviceToHost));
     return impl.staging;
+}
+
+std::size_t TlCuBlas::getAvailableBytes() {
+    std::size_t freeBytes = 0;
+    std::size_t totalBytes = 0;
+    this->getDeviceMemory(&freeBytes, &totalBytes);
+    Impl& impl = *(this->pImpl_);
+    // プールに残っている分は、いつでも返せる
+    std::size_t pooled = 0;
+    for (std::multimap<std::size_t, double*>::const_iterator it = impl.pool.begin(); it != impl.pool.end(); ++it) {
+        pooled += it->first * sizeof(double);
+    }
+    std::size_t avail = freeBytes + pooled;
+    if (impl.memoryLimit > 0) {
+        const std::size_t used = impl.allocatedBytes - pooled;
+        const std::size_t byLimit = (impl.memoryLimit > used) ? (impl.memoryLimit - used) : 0;
+        avail = std::min(avail, byLimit);
+    }
+    return avail;
+}
+
+void TlCuBlas::uploadRows(double* dDst, const double* pHost, const int n, const int firstRow, const int numOfRows) {
+    TL_CUDA_CHECK(cudaMemcpy2D(dDst, static_cast<std::size_t>(numOfRows) * sizeof(double), pHost + firstRow,
+                               static_cast<std::size_t>(n) * sizeof(double),
+                               static_cast<std::size_t>(numOfRows) * sizeof(double), n, cudaMemcpyHostToDevice));
+}
+
+void TlCuBlas::setMaxTileSize(const int size) {
+    this->pImpl_->maxTileSize = (size > 0) ? size : 4096;
+}
+
+int TlCuBlas::getMaxTileSize() const {
+    return this->pImpl_->maxTileSize;
+}
+
+void TlCuBlas::addTileCount(const long n) {
+    this->pImpl_->tileCount += n;
+}
+
+long TlCuBlas::getTileCount() const {
+    return this->pImpl_->tileCount;
 }

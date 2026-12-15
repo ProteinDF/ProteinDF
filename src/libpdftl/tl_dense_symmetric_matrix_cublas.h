@@ -53,6 +53,11 @@ public:
     /// GPU 上の積の結果を加える。ここでホストへ戻す。
     TlDenseSymmetricMatrix_CuBLAS& operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs);
 
+    /// 要素(N x N、列優先)のホスト側の先頭。積の右辺が同じ行列かどうかの判定に使う
+    const double* hostData() const {
+        return this->data();
+    }
+
     /// GPU 上のコピー(未作成なら作る)
     std::shared_ptr<TlCuBlasBuffer> getDeviceBuffer() const;
 

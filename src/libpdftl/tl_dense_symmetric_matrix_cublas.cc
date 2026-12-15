@@ -59,7 +59,12 @@ TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator=(const Tl
 std::shared_ptr<const TlCuBlasLowRankFactor> TlDenseSymmetricMatrix_CuBLAS::getLowRankFactorForOperand() const {
     ++this->numOfUsesAsRhs_;
     if (this->numOfUsesAsRhs_ < 2) {
-        return std::shared_ptr<const TlCuBlasLowRankFactor>();  // 1 回しか使わない行列では、分解のほうが高くつく
+        // 1 回しか使わない行列では、分解のほうが高くつく。ただし、通常の積(N x N を 4 枚)が GPU に載らない大きさなら、
+        // 最初から低ランク(タイル)の経路にする
+        const std::size_t n = static_cast<std::size_t>(this->getNumOfRows());
+        if (4 * n * n * sizeof(double) <= TlCuBlas::getInstance().getAvailableBytes()) {
+            return std::shared_ptr<const TlCuBlasLowRankFactor>();
+        }
     }
     if (!this->lowRankDone_) {
         this->lowRankDone_ = true;
@@ -115,25 +120,87 @@ const TlDenseGeneralMatrix_CuBLAS TlDenseSymmetricMatrix_CuBLAS::operator*(const
     const int m = this->getNumOfRows();
     const int n = rhs.getNumOfCols();
     const int k = this->getNumOfCols();
-    std::shared_ptr<TlCuBlasBuffer> a = this->getDeviceBuffer();
     const std::shared_ptr<const TlCuBlasLowRankFactor> factor = rhs.getLowRankFactorForOperand();
     if (factor) {
-        // 低ランク因子があれば、P そのものの GPU コピーは要らない(GPU のメモリを N x N 1 枚ぶん節約する)
+        // 低ランク因子があれば、P そのものの GPU コピーも、this の GPU コピーも要らない
+        // (this は、行ブロックに分けて送る。GPU には N x N の行列を置かない)
         rhs.deviceBuffer_.reset();
-        return TlDenseGeneralMatrix_CuBLAS(m, n, a, std::shared_ptr<TlCuBlasBuffer>(), factor);
+        return TlDenseGeneralMatrix_CuBLAS(m, n, this->data(), factor);
     }
-    return TlDenseGeneralMatrix_CuBLAS(m, n, a, rhs.getDeviceBuffer(), factor);
+    return TlDenseGeneralMatrix_CuBLAS(m, n, this->getDeviceBuffer(), rhs.getDeviceBuffer(), factor);
 }
+
+namespace {
+/// K(ホスト、N x N、列優先)に、タイル t(bi x bj、左上が (i0, j0))を加える。i0 != j0 なら、転置したタイルも加える(対称)
+void addTile(double* pK, const int n, const int i0, const int j0, const int bi, const int bj, const double* t) {
+    const bool diagonal = (i0 == j0);
+#pragma omp parallel for
+    for (int c = 0; c < bj; ++c) {
+        double* col = pK + static_cast<std::size_t>(j0 + c) * n + i0;
+        const double* tc = t + static_cast<std::size_t>(c) * bi;
+        for (int r = 0; r < bi; ++r) {
+            col[r] += tc[r];
+        }
+    }
+    if (!diagonal) {
+#pragma omp parallel for
+        for (int r = 0; r < bi; ++r) {
+            double* row = pK + static_cast<std::size_t>(i0 + r) * n + j0;  // K(j0 + c, i0 + r) = row[c]
+            for (int c = 0; c < bj; ++c) {
+                row[c] += t[static_cast<std::size_t>(c) * bi + r];
+            }
+        }
+    }
+}
+}  // namespace
 
 TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator+=(const TlDenseGeneralMatrix_CuBLAS& rhs) {
     const int n = this->getNumOfRows();
     assert(rhs.getNumOfRows() == n);
     assert(rhs.getNumOfCols() == n);
+    double* p = this->data();
+    TlCuBlas& cublas = TlCuBlas::getInstance();
+
+    if (rhs.isTiled()) {
+        // Y S Y^T を、上三角のタイルだけ計算して(対称)、GPU のメモリが N x N 1 枚に満たなくても足せるようにする
+        const TlCuBlasBuffer& Y = *(rhs.getY());
+        const TlCuBlasLowRankFactor& factor = *(rhs.getFactor());
+        const int rp = factor.numPos;
+        const int rn = factor.numNeg;
+        const std::size_t offsetN = static_cast<std::size_t>(n) * rp;
+
+        // タイルの大きさ: 使える量の 1/4 まで(最大は `setMaxTileSize`、既定 4096)
+        const std::size_t avail = cublas.getAvailableBytes();
+        std::size_t tile = static_cast<std::size_t>(std::sqrt(static_cast<double>(avail / 4 / sizeof(double))));
+        tile = std::max<std::size_t>(1, std::min<std::size_t>(std::min<std::size_t>(tile, cublas.getMaxTileSize()), n));
+
+        for (int i0 = 0; i0 < n; i0 += static_cast<int>(tile)) {
+            const int bi = static_cast<int>(std::min<std::size_t>(tile, n - i0));
+            for (int j0 = i0; j0 < n; j0 += static_cast<int>(tile)) {
+                const int bj = static_cast<int>(std::min<std::size_t>(tile, n - j0));
+                TlCuBlasBuffer T(static_cast<std::size_t>(bi) * bj);
+                if (rp > 0) {
+                    cublas.gemm(false, true, bi, bj, rp, 1.0, Y.get() + i0, n, Y.get() + j0, n, 0.0, T.get(), bi);
+                    if (rn > 0) {
+                        cublas.gemm(false, true, bi, bj, rn, -1.0, Y.get() + offsetN + i0, n, Y.get() + offsetN + j0, n,
+                                    1.0, T.get(), bi);
+                    }
+                } else {
+                    cublas.gemm(false, true, bi, bj, rn, -1.0, Y.get() + offsetN + i0, n, Y.get() + offsetN + j0, n, 0.0,
+                                T.get(), bi);
+                }
+                addTile(p, n, i0, j0, bi, bj, cublas.downloadToStaging(T));
+                cublas.addTileCount(1);
+            }
+        }
+        this->deviceBuffer_.reset();
+        return *this;
+    }
+
     const std::size_t numOfElements = rhs.getBuffer()->size();
-    const double* c = TlCuBlas::getInstance().downloadToStaging(*(rhs.getBuffer()));
+    const double* c = cublas.downloadToStaging(*(rhs.getBuffer()));
 
     // 対称行列どうしの積は、丸め誤差を除いて対称。Eigen 版の `K += l * P * l` と同じく、そのまま加える。
-    double* p = this->data();
     const std::ptrdiff_t size = static_cast<std::ptrdiff_t>(numOfElements);
 #pragma omp parallel for
     for (std::ptrdiff_t i = 0; i < size; ++i) {

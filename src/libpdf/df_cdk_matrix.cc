@@ -68,6 +68,10 @@ DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
         if (!(*this->pPdfParam_)["cublas/memory_limit"].getStr().empty()) {
             memoryLimitMiB = (*this->pPdfParam_)["cublas/memory_limit"].getInt();
         }
+        // cublas/tile_size: 低ランク経路のタイルの一辺の上限(テスト用。0 なら 4096)
+        if (!(*this->pPdfParam_)["cublas/tile_size"].getStr().empty()) {
+            TlCuBlas::getInstance().setMaxTileSize((*this->pPdfParam_)["cublas/tile_size"].getInt());
+        }
         TlCuBlas::getInstance().setMemoryLimit(static_cast<std::size_t>(std::max(0, memoryLimitMiB)) << 20);
 
         // GPU が使えないときは、計算の途中ではなく、ここで止める
@@ -225,8 +229,10 @@ void DfCdkMatrix::getK() {
                                    TlSparseGeneralMatrix_Eigen,
                                    TlDenseSymmetricMatrix_Eigen,
                                    TlDenseSymmetricMatrix_CuBLAS>();
-                this->log_.info(TlUtils::format("cuBLAS GPU memory: peak %.0f MiB allocated by this program (cuBLAS workspace not included)",
-                                                TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0)));
+                this->log_.info(TlUtils::format("cuBLAS GPU memory: peak %.0f MiB allocated by this program (cuBLAS workspace not included); "
+                                                "low-rank tiles computed: %ld (max tile size %d)",
+                                                TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0),
+                                                TlCuBlas::getInstance().getTileCount(), TlCuBlas::getInstance().getMaxTileSize()));
             } catch (const std::runtime_error& e) {
                 this->log_.critical(e.what());
                 CnErr.abort(e.what());
