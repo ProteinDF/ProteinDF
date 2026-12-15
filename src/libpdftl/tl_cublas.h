@@ -82,6 +82,21 @@ public:
     std::size_t getAllocatedBytes() const;
     std::size_t getPeakBytes() const;
 
+    /// 低ランク経路のタイルの一辺の上限(要素数)。既定 4096。小さくすると、小さい系でも複数タイルの経路を通せる(テスト用)
+    void setMaxTileSize(const int size);
+    int getMaxTileSize() const;
+
+    /// 低ランク経路で計算したタイルの数(診断用)
+    void addTileCount(const long n);
+    long getTileCount() const;
+
+    /// いま新しく確保できる量(バイト): GPU の空きと、memory_limit から確保済みを引いた量の小さいほう
+    std::size_t getAvailableBytes();
+
+    /// ホストの N x N 行列(列優先)の行ブロック [firstRow, firstRow + numOfRows) を、GPU の numOfRows x N の配列
+    /// (leading dimension = numOfRows)に写す
+    void uploadRows(double* dDst, const double* pHost, const int n, const int firstRow, const int numOfRows);
+
     /// プールに残っている(使っていない)GPU メモリを解放する
     void trimPool();
 

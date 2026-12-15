@@ -36,6 +36,25 @@ public:
                                 const std::shared_ptr<TlCuBlasBuffer>& rhs,
                                 const std::shared_ptr<const TlCuBlasLowRankFactor>& factor);
 
+    /// 低ランク因子があり、`lhs`(ホストの行列。この積の間、生きていること)に右から掛ける積。GPU には N x N を置かない。
+    /// 続く積の右辺が `lhs` 自身なら、lhs * P * lhs を、タイルに分けて計算する(`isTiled()`)。
+    TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols, const double* hostLhs,
+                                const std::shared_ptr<const TlCuBlasLowRankFactor>& factor);
+
+    /// lhs * P * lhs = Y S Y^T (Y = lhs F: N x r、GPU 上)。N x N の積そのものは、必要になるまで作らない。
+    TlDenseGeneralMatrix_CuBLAS(const int numOfRows, const int numOfCols, const std::shared_ptr<TlCuBlasBuffer>& Y,
+                                const std::shared_ptr<const TlCuBlasLowRankFactor>& factor);
+
+    bool isTiled() const {
+        return static_cast<bool>(this->Y_);
+    }
+    const std::shared_ptr<TlCuBlasBuffer>& getY() const {
+        return this->Y_;
+    }
+    const std::shared_ptr<const TlCuBlasLowRankFactor>& getFactor() const {
+        return this->factor_;
+    }
+
     int getNumOfRows() const {
         return this->numOfRows_;
     }
@@ -59,6 +78,8 @@ private:
     std::shared_ptr<TlCuBlasBuffer> lhs_;
     std::shared_ptr<TlCuBlasBuffer> rhs_;
     std::shared_ptr<const TlCuBlasLowRankFactor> factor_;
+    const double* hostLhs_ = NULL;
+    std::shared_ptr<TlCuBlasBuffer> Y_;
 };
 
 #endif  // TL_DENSE_GENERAL_MATRIX_CUBLAS_H
