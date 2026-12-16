@@ -101,6 +101,12 @@ public:
     /// (leading dimension = numOfRows)に写す
     void uploadRows(double* dDst, const double* pHost, const int n, const int firstRow, const int numOfRows);
 
+    /// ホストの大きな配列(N x N の `l` など)の確保で起きるページフォルトを減らすため、glibc の malloc を調整する
+    /// (大きな配列も mmap にせず、解放したメモリを OS に返さずに再利用する)。glibc でなければ何もしない。
+    /// 代償として、プロセスのメモリ使用量(RSS)は、ピークから下がらなくなる。
+    /// 戻り値は、調整したかどうか。
+    bool setHostMallocTuning(const bool enable);
+
     /// cudaMalloc の回数、プールからの再利用の回数、プールを空にした回数(診断用)
     std::string getAllocationReport() const;
 

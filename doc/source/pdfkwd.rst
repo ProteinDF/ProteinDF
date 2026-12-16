@@ -82,6 +82,18 @@
   "values", "(integer)"
 
 
+* cublas/host_malloc_tuning
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/host_malloc_tuning"
+  "explanation", "linear_algebra_package/K = cublas のとき、ホストの大きな配列の確保で起きるページフォルトを減らすため、glibc の malloc を調整する(N_AO が 2000 以上で効く)。代償として、プロセスのメモリ使用量がピークから下がらなくなる"
+  "default", "yes"
+  "values", "(yes|no)"
+
+
 * scalapack_block_size
 
 .. csv-table::
