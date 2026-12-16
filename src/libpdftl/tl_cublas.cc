@@ -8,7 +8,12 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <climits>
 #include <map>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif  // __GLIBC__
+
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -379,4 +384,18 @@ std::string TlCuBlas::getAllocationReport() const {
     ss << "cuBLAS GPU allocations: cudaMalloc " << impl.numMalloc << " times, reused from pool " << impl.numReuse
        << " times, pool emptied " << impl.numTrim << " times";
     return ss.str();
+}
+
+bool TlCuBlas::setHostMallocTuning(const bool enable) {
+#ifdef __GLIBC__
+    if (enable) {
+        mallopt(M_MMAP_MAX, 0);               // 大きな配列も mmap にしない(毎回新しいページを割り当てる、ページフォルトを避ける)
+        mallopt(M_TRIM_THRESHOLD, INT_MAX);   // ヒープの末尾の空きを OS に返さない
+        mallopt(M_TOP_PAD, 256 * 1024 * 1024);  // ヒープを広げるときは、256 MiB ずつ
+        return true;
+    }
+#else
+    (void)enable;
+#endif  // __GLIBC__
+    return false;
 }

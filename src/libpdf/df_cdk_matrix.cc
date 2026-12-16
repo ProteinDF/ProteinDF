@@ -68,6 +68,14 @@ DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
         if (!(*this->pPdfParam_)["cublas/memory_limit"].getStr().empty()) {
             memoryLimitMiB = (*this->pPdfParam_)["cublas/memory_limit"].getInt();
         }
+        // cublas/host_malloc_tuning: ホストの大きな配列の確保で起きるページフォルトを減らす(既定 yes。N_AO が 2000 以上で効く)
+        bool tuneMalloc = true;
+        if (!(*this->pPdfParam_)["cublas/host_malloc_tuning"].getStr().empty()) {
+            tuneMalloc = (*this->pPdfParam_)["cublas/host_malloc_tuning"].getBoolean();
+        }
+        this->log_.info(TlUtils::format("cuBLAS host malloc tuning: %s",
+                                        TlCuBlas::getInstance().setHostMallocTuning(tuneMalloc) ? "on (M_MMAP_MAX=0, memory is kept after free)" : "off"));
+
         // cublas/tile_size: 低ランク経路のタイルの一辺の上限(テスト用。0 なら 4096)
         if (!(*this->pPdfParam_)["cublas/tile_size"].getStr().empty()) {
             TlCuBlas::getInstance().setMaxTileSize((*this->pPdfParam_)["cublas/tile_size"].getInt());

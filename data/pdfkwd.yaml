@@ -47,6 +47,13 @@
     description: upper limit (MiB) of GPU memory allocated by cuBLAS. 0 means no limit (up to the free memory of the GPU). The run stops before the calculation if it is not enough (linear_algebra_package/K = cublas)
     hidden: false
     syntax: (integer)
+- keyword: cublas/host_malloc_tuning
+  property:
+    default: 'yes'
+    desc_jp: ホストの大きな配列の確保で起きるページフォルトを減らすため、glibcのmallocを調整する(N_AOが2000以上で効く)。代償として、プロセスのメモリ使用量がピークから下がらなくなる(linear_algebra_package/K = cublas のとき)
+    description: tune glibc malloc to avoid page faults for large host arrays (effective for N_AO >= 2000). The process keeps its peak memory after free (linear_algebra_package/K = cublas)
+    hidden: false
+    syntax: (yes|no)
 - keyword: cublas/tile_size
   property:
     default: '0'
