@@ -728,39 +728,46 @@ void DfGenerateGrid::setCellPara() {
 }
 
 void DfGenerateGrid::generateGrid(const TlDenseGeneralMatrix_Lapack& O) {
-    std::size_t numOfGrids = 0;
     const int endAtom = this->m_nNumOfAtoms;
 
-#pragma omp parallel for schedule(runtime)
-    for (int atom = 0; atom < endAtom; ++atom) {
+    struct AtomGridData {
         std::vector<double> coordX;
         std::vector<double> coordY;
         std::vector<double> coordZ;
         std::vector<double> weight;
+    };
+    std::vector<AtomGridData> atomGrids(endAtom);
 
+#pragma omp parallel for schedule(runtime)
+    for (int atom = 0; atom < endAtom; ++atom) {
         // if (this->m_gridType == SG_1) {
-        this->generateGrid_atom(O, atom, &coordX, &coordY, &coordZ, &weight);
+        this->generateGrid_atom(O, atom, &atomGrids[atom].coordX,
+                                &atomGrids[atom].coordY,
+                                &atomGrids[atom].coordZ,
+                                &atomGrids[atom].weight);
         // } else {
         //     this->generateGrid_general(O, atom, &coordX, &coordY, &coordZ,
         //                                &weight);
         // }
+    }
 
-        // store grid matrix
-        const std::size_t numOfAtomGrids = weight.size();
-        if (numOfAtomGrids > 0) {
-#pragma omp critical(DfGenerateGrid__generateGrid)
-            {
-                this->grdMat_.resize(numOfGrids + numOfAtomGrids,
-                                     this->numOfColsOfGrdMat_);
-                for (std::size_t i = 0; i < numOfAtomGrids; ++i) {
-                    this->grdMat_.set(numOfGrids, 0, coordX[i]);
-                    this->grdMat_.set(numOfGrids, 1, coordY[i]);
-                    this->grdMat_.set(numOfGrids, 2, coordZ[i]);
-                    this->grdMat_.set(numOfGrids, 3, weight[i]);
-                    this->grdMat_.set(numOfGrids, 4, atom);
-                    ++numOfGrids;
-                }
-            }
+    std::size_t totalGrids = 0;
+    for (int atom = 0; atom < endAtom; ++atom) {
+        totalGrids += atomGrids[atom].weight.size();
+    }
+
+    this->grdMat_.resize(totalGrids, this->numOfColsOfGrdMat_);
+
+    std::size_t numOfGrids = 0;
+    for (int atom = 0; atom < endAtom; ++atom) {
+        const std::size_t numOfAtomGrids = atomGrids[atom].weight.size();
+        for (std::size_t i = 0; i < numOfAtomGrids; ++i) {
+            this->grdMat_.set(numOfGrids, 0, atomGrids[atom].coordX[i]);
+            this->grdMat_.set(numOfGrids, 1, atomGrids[atom].coordY[i]);
+            this->grdMat_.set(numOfGrids, 2, atomGrids[atom].coordZ[i]);
+            this->grdMat_.set(numOfGrids, 3, atomGrids[atom].weight[i]);
+            this->grdMat_.set(numOfGrids, 4, atom);
+            ++numOfGrids;
         }
     }
 
@@ -1601,10 +1608,11 @@ void DfGenerateGrid::getRadialAbscissaAndWeight_EulerMaclaurin(
     const double Nr1i = double(Nr + 1 - i);
     const double inv_Nr1i = 1.0 / Nr1i;
 
-    const double ri = R * double(i * i) * inv_Nr1i * inv_Nr1i;
+    const double di = double(i);
+    const double ri = R * di * di * inv_Nr1i * inv_Nr1i;
     *p_ri = ri;
 
-    *pWeight = 2.0 * R * R * R * double(Nr + 1) * double(i * i * i * i * i) *
+    *pWeight = 2.0 * R * R * R * double(Nr + 1) * (di * di * di * di * di) *
                inv_Nr1i * inv_Nr1i * inv_Nr1i * inv_Nr1i * inv_Nr1i * inv_Nr1i *
                inv_Nr1i * 4.0 * M_PI;
 }
@@ -1765,7 +1773,6 @@ TlDenseGeneralMatrix_Lapack DfGenerateGrid::getOMatrix() {
     I.set(0, 0, 1.0);
     I.set(1, 1, 1.0);
     I.set(2, 2, 1.0);
-#pragma omp parallel for
     for (int atom = 0; atom < numOfAtoms; ++atom) {
         const std::string symbol = this->flGeometry_.getAtomSymbol(atom);
         if (symbol == "X") {
@@ -1905,37 +1912,11 @@ void DfGenerateGrid::calcMultiCenterWeight_SS(
                     // const double R_n =
                     // this->getCovalentRadiiForBecke(atomicNumber_n);
 
-                    double u_ij =
+                    const double u_ij =
                         (rr[m] - rr[n]) * this->invDistanceMatrix_.get(m, n);
 
-                    // if (this->isAtomicSizeAdjustments_) {
-                    //     double au_ij = (R_m - R_n) / (R_m + R_n);
-                    //     double a = au_ij / (au_ij * au_ij - 1.0);
-
-                    //     if (a < -0.50) {
-                    //         a = -0.50;
-                    //     } else if (a > 0.50) {
-                    //         a = 0.50;
-                    //     }
-                    //     u_ij = u_ij + a * (1.0 - u_ij * u_ij);
-                    // }
-
-                    // zeta
-                    double g = 0.0;
-                    static const double a = 0.64;
-                    if (u_ij < -a) {
-                        g = -1.0;
-                    } else if (u_ij > a) {
-                        g = 1.0;
-                    } else {
-                        const double ua = u_ij / a;
-                        const double ua2 = ua * ua;
-                        const double ua3 = ua2 * ua;
-                        const double ua5 = ua2 * ua3;
-                        g = (1.0 / 16.0) * (35.0 * ua - 35.0 * ua3 +
-                                            21.0 * ua5 - 5.0 * ua5 * ua2);
-                    }
-                    const double s = 0.5 * (1.0 - g);
+                    double s = 0.0;
+                    this->calcCellFunction_SS(u_ij, &s, nullptr);
 
                     Psuij *= s;
                 }
@@ -1974,6 +1955,40 @@ double DfGenerateGrid::Becke_f1(const double x) {
 
 double DfGenerateGrid::Becke_f3(const double x) {
     return this->Becke_f1(this->Becke_f1(this->Becke_f1(x)));
+}
+
+void DfGenerateGrid::calcCellFunction_SS(const double u, double* s,
+                                         double* ds_du) {
+    static const double a = 0.64;
+    double g = 0.0;
+    double dg_du = 0.0;
+
+    if (u < -a) {
+        g = -1.0;
+        dg_du = 0.0;
+    } else if (u > a) {
+        g = 1.0;
+        dg_du = 0.0;
+    } else {
+        const double ua = u / a;
+        const double ua2 = ua * ua;
+        const double ua3 = ua2 * ua;
+        const double ua5 = ua2 * ua3;
+        const double ua7 = ua5 * ua2;
+        g = (1.0 / 16.0) * (35.0 * ua - 35.0 * ua3 + 21.0 * ua5 - 5.0 * ua7);
+
+        const double one_minus_ua2 = 1.0 - ua2;
+        const double one_minus_ua2_3 =
+            one_minus_ua2 * one_minus_ua2 * one_minus_ua2;
+        dg_du = (35.0 / (16.0 * a)) * one_minus_ua2_3;
+    }
+
+    if (s != nullptr) {
+        *s = 0.5 * (1.0 - g);
+    }
+    if (ds_du != nullptr) {
+        *ds_du = -0.5 * dg_du;
+    }
 }
 
 void DfGenerateGrid::screeningGridsByWeight0(std::vector<TlPosition>* pGrids,
@@ -2054,28 +2069,33 @@ double DfGenerateGrid::Ps_uij(const int atomIndex_m,
             const int atomicNumber_n = TlAtom::getElementNumber(
                 this->flGeometry_.getAtomSymbol(atomIndex_n));
             if (atomicNumber_n > 0) {
-                const double R_n =
-                    this->getCovalentRadiiForBecke(atomicNumber_n);
                 const double rr_n =
                     gridpoint.distanceFrom(this->coord_[atomIndex_n]);
 
                 double u_ij = (rr_m - rr_n) * this->invDistanceMatrix_.get(
                                                   atomIndex_m, atomIndex_n);
 
-                if (this->isAtomicSizeAdjustments_) {
-                    double au_ij = (R_m - R_n) / (R_m + R_n);
-                    double a = au_ij / (au_ij * au_ij - 1.0);
+                double s = 0.0;
+                if (this->partitioningMethod_ == Partitioning_SSWeight) {
+                    this->calcCellFunction_SS(u_ij, &s, nullptr);
+                } else {
+                    if (this->isAtomicSizeAdjustments_) {
+                        const double R_n =
+                            this->getCovalentRadiiForBecke(atomicNumber_n);
+                        double au_ij = (R_m - R_n) / (R_m + R_n);
+                        double a = au_ij / (au_ij * au_ij - 1.0);
 
-                    if (a < -0.50) {
-                        a = -0.50;
-                    } else if (a > 0.50) {
-                        a = 0.50;
+                        if (a < -0.50) {
+                            a = -0.50;
+                        } else if (a > 0.50) {
+                            a = 0.50;
+                        }
+                        u_ij = u_ij + a * (1.0 - u_ij * u_ij);
                     }
-                    u_ij = u_ij + a * (1.0 - u_ij * u_ij);
-                }
 
-                const double f3 = this->Becke_f3(u_ij);
-                const double s = 0.5 * (1.0 - f3);
+                    const double f3 = this->Becke_f3(u_ij);
+                    s = 0.5 * (1.0 - f3);
+                }
 
                 Ps_uij *= s;
             }
@@ -2092,14 +2112,10 @@ void DfGenerateGrid::getGrids(const int atomIndex,
                               std::vector<TlPosition>* pGrids,
                               std::vector<double>* pSingleCenterWeights,
                               std::vector<double>* pPartitioningWeights) {
-    const int gridType = SG_1;
-    const int numOfRadialGrids = 50;
-    const int radialGridType = RG_EularMaclaurin;
-    const int maxAngularGrids = 196;
-    const PARTITIONING_METHOD partitioningMethod = Paritioning_Becke;
-    this->getGrids_sub(atomIndex, gridType, numOfRadialGrids, radialGridType,
-                       maxAngularGrids, partitioningMethod, pGrids,
-                       pSingleCenterWeights, pPartitioningWeights);
+    this->getGrids_sub(atomIndex, this->m_gridType, this->nrgrid,
+                       this->radialGridType_, this->nOgrid,
+                       this->partitioningMethod_, pGrids, pSingleCenterWeights,
+                       pPartitioningWeights);
 }
 
 void DfGenerateGrid::getGrids_sub(const int atomIndex, const int gridType,
@@ -2234,6 +2250,10 @@ void DfGenerateGrid::getGrids_sub(const int atomIndex, const int gridType,
             numOfGrids += numOfAngularGrids;
         }
 
+        pGrids->resize(numOfGrids);
+        pSingleCenterWeights->resize(numOfGrids);
+        pPartitioningWeights->resize(numOfGrids);
+
         // screening by weight
         {
             const int numOfGrids_orig = numOfGrids;
@@ -2303,6 +2323,19 @@ TlDenseVector_Lapack DfGenerateGrid::JGP_nablaA_PA(
 
     if (PA > 1.0E-10) {
         const int numOfAtoms = this->m_nNumOfAtoms;
+        const int atomicNumber_A =
+            (this->partitioningMethod_ != Partitioning_SSWeight &&
+             this->isAtomicSizeAdjustments_)
+                ? TlAtom::getElementNumber(
+                      this->flGeometry_.getAtomSymbol(atomIndexA))
+                : 0;
+        const double R_A = (this->partitioningMethod_ !=
+                                Partitioning_SSWeight &&
+                            this->isAtomicSizeAdjustments_ &&
+                            atomicNumber_A > 0)
+                               ? this->getCovalentRadiiForBecke(atomicNumber_A)
+                               : 0.0;
+
         for (int atomIndexB = 0; atomIndexB < numOfAtoms; ++atomIndexB) {
             if (atomIndexB != atomIndexA) {
                 const TlDenseVector_Lapack nablaA_myuAB =
@@ -2315,7 +2348,29 @@ TlDenseVector_Lapack DfGenerateGrid::JGP_nablaA_PA(
                 const double myu_AB =
                     (rr_A - rr_B) *
                     this->invDistanceMatrix_.get(atomIndexA, atomIndexB);
-                const double t = this->JGP_t(myu_AB);
+
+                double myu = myu_AB;
+                double dnu_dmu = 1.0;
+                if (this->partitioningMethod_ != Partitioning_SSWeight &&
+                    this->isAtomicSizeAdjustments_ && atomicNumber_A > 0) {
+                    const int atomicNumber_B = TlAtom::getElementNumber(
+                        this->flGeometry_.getAtomSymbol(atomIndexB));
+                    if (atomicNumber_B > 0) {
+                        const double R_B =
+                            this->getCovalentRadiiForBecke(atomicNumber_B);
+                        const double au_ij = (R_A - R_B) / (R_A + R_B);
+                        double a = au_ij / (au_ij * au_ij - 1.0);
+                        if (a < -0.50) {
+                            a = -0.50;
+                        } else if (a > 0.50) {
+                            a = 0.50;
+                        }
+                        myu = myu_AB + a * (1.0 - myu_AB * myu_AB);
+                        dnu_dmu = 1.0 - 2.0 * a * myu_AB;
+                    }
+                }
+
+                const double t = this->JGP_t(myu) * dnu_dmu;
 
                 nablaA_PA += t * nablaA_myuAB;
             }
@@ -2336,16 +2391,50 @@ TlDenseVector_Lapack DfGenerateGrid::JGP_nablaB_PA(
 
     const double PA = this->Ps_uij(atomIndexA, gridpoint);
     if (PA > 1.0E-10) {
-        const TlDenseVector_Lapack nablaB_myuBA =
-            this->JGP_nablaA_myuAB(atomIndexB, atomIndexA, gridpoint);
-
+        const double inv_R_AB =
+            this->invDistanceMatrix_.get(atomIndexA, atomIndexB);
         const double rr_A = this->coord_[atomIndexA].distanceFrom(gridpoint);
         const double rr_B = this->coord_[atomIndexB].distanceFrom(gridpoint);
-        const double myu_AB = (rr_A - rr_B) * this->invDistanceMatrix_.get(
-                                                  atomIndexA, atomIndexB);
-        const double t = this->JGP_t(myu_AB);
+        const double myu_AB = (rr_A - rr_B) * inv_R_AB;
 
-        nablaB_PA = -PA * t * nablaB_myuBA;
+        const TlPosition v_rB = this->coord_[atomIndexB] - gridpoint;
+        const TlPosition u_B = v_rB / rr_B;
+        const TlPosition u_BA =
+            (this->coord_[atomIndexB] - this->coord_[atomIndexA]) * inv_R_AB;
+
+        const TlPosition nablaB_myuAB =
+            inv_R_AB * ((u_B * -1.0) - (u_BA * myu_AB));
+
+        double myu = myu_AB;
+        double dnu_dmu = 1.0;
+        if (this->partitioningMethod_ != Partitioning_SSWeight &&
+            this->isAtomicSizeAdjustments_) {
+            const int atomicNumber_A = TlAtom::getElementNumber(
+                this->flGeometry_.getAtomSymbol(atomIndexA));
+            const int atomicNumber_B = TlAtom::getElementNumber(
+                this->flGeometry_.getAtomSymbol(atomIndexB));
+            if (atomicNumber_A > 0 && atomicNumber_B > 0) {
+                const double R_A =
+                    this->getCovalentRadiiForBecke(atomicNumber_A);
+                const double R_B =
+                    this->getCovalentRadiiForBecke(atomicNumber_B);
+                const double au_ij = (R_A - R_B) / (R_A + R_B);
+                double a = au_ij / (au_ij * au_ij - 1.0);
+                if (a < -0.50) {
+                    a = -0.50;
+                } else if (a > 0.50) {
+                    a = 0.50;
+                }
+                myu = myu_AB + a * (1.0 - myu_AB * myu_AB);
+                dnu_dmu = 1.0 - 2.0 * a * myu_AB;
+            }
+        }
+
+        const double t = this->JGP_t(myu) * dnu_dmu;
+
+        for (int i = 0; i < 3; ++i) {
+            nablaB_PA.set(i, PA * t * nablaB_myuAB[i]);
+        }
     }
 
     return nablaB_PA;
@@ -2354,17 +2443,27 @@ TlDenseVector_Lapack DfGenerateGrid::JGP_nablaB_PA(
 // B.G.John, et.al., J. Chem. Phys., 98, 5612 (1993).
 // eq. B9
 double DfGenerateGrid::JGP_t(const double myu) {
-    static const double coef = -27.0 / 16.0;
-    // static const double coef = - 81.0 / 32.0;
-
     double answer = 0.0;
-    if ((std::fabs(myu) - 1.0) > 1.0E-16) {
-        const double p1 = this->Becke_f1(myu);
-        const double p2 = this->Becke_f1(p1);
-        const double p3 = this->Becke_f1(p2);
-        const double s = 0.5 * (1.0 - p3);  // B4
+    if (this->partitioningMethod_ == Partitioning_SSWeight) {
+        double s = 0.0;
+        double ds_dmyu = 0.0;
+        this->calcCellFunction_SS(myu, &s, &ds_dmyu);
+        if (s > 1.0E-16) {
+            answer = ds_dmyu / s;
+        }
+    } else {
+        static const double coef = -27.0 / 16.0;
+        // static const double coef = - 81.0 / 32.0;
 
-        answer = coef * (1.0 - p2 * p2) * (1.0 - p1 * p1) * (1 - myu * myu) / s;
+        if ((1.0 - std::fabs(myu)) > 1.0E-16) {
+            const double p1 = this->Becke_f1(myu);
+            const double p2 = this->Becke_f1(p1);
+            const double p3 = this->Becke_f1(p2);
+            const double s = 0.5 * (1.0 - p3);  // B4
+
+            answer = coef * (1.0 - p2 * p2) * (1.0 - p1 * p1) *
+                     (1.0 - myu * myu) / s;
+        }
     }
 
     return answer;
@@ -2380,10 +2479,11 @@ TlDenseVector_Lapack DfGenerateGrid::JGP_nablaA_myuAB(
     const TlPosition u_A = v_rA / rA;
 
     const double rB = this->coord_[atomIndexB].distanceFrom(gridpoint);
-    TlPosition u_AB = this->coord_[atomIndexB] - this->coord_[atomIndexA];
-    u_AB.unit();
+    const TlPosition u_AB =
+        (this->coord_[atomIndexA] - this->coord_[atomIndexB]) * inv_R_AB;
 
-    TlPosition nablaA_myuAB = inv_R_AB * (u_A - ((rA - rB) * inv_R_AB) * u_AB);
+    TlPosition nablaA_myuAB =
+        inv_R_AB * (u_A - ((rA - rB) * inv_R_AB) * u_AB);
     TlDenseVector_Lapack answer(3);
     for (int i = 0; i < 3; ++i) {
         answer.set(i, nablaA_myuAB[i]);

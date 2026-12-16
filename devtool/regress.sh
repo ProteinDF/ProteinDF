@@ -8,12 +8,15 @@
 #   --build-dir <dir>     CMake build directory (default: build-regress)
 #   --install-dir <dir>   Install prefix (default: <build-dir>/install)
 #   --no-build            Skip build and install (use existing binaries)
-#   --format <fmt>        Reference format: auto|h5|db (default: auto)
-#                           auto: use reference.h5 if present, else pdfresults_std.db
+#   --format <fmt>        Reference format: auto|h5 (default: auto)
+#                           auto: same as h5 (reference.h5)
 #                           h5:   require reference.h5 (SKIP if missing)
-#                           db:   require pdfresults_std.db (SKIP if missing)
+#   --energy-threshold <val>
+#                         Total energy comparison threshold passed to
+#                         pdf-test-h5.py (default: derived from
+#                         fl_Userinput's threshold-energy clamped to max(val, 1e-8))
 #   --keep-work-dir <dir> Copy each entry's work directory (fl_Userinput,
-#                           pdfresults.h5/.db, logs, ...) into <dir>/<entry>/
+#                           pdfresults.h5, logs, ...) into <dir>/<entry>/
 #                           after the run, instead of discarding it with the
 #                           temporary workspace. Useful for inspecting a run
 #                           or harvesting pdfresults.h5 as a new reference.h5.
@@ -34,22 +37,11 @@
 #   REGRESS_VENV_DIR      Path to shared python venv (default: <git-common-dir>/regress-venv)
 #   REGRESS_LOGS_DIR      Path to log directory (default: <git-common-dir>/regress-logs)
 #
-# Python Environment Compatibility Patches (sitecustomize.py in venv):
-#   - PdfArchive alias:
-#       proteindf_tools exposes PdfArchive_Sqlite3, but scripts reference
-#       proteindf_tools.PdfArchive. Added alias to prevent AttributeError.
-#   - Force dict conversion:
-#       PdfParamObject.set_by_raw_data expects force items to be indexed by integer.
-#       Some SQLite DBs store force records as dicts, causing KeyError: 0.
-#       Patched to convert dict {0:x, 1:y, 2:z} to list [x, y, z].
-#   - numpy<2:
-#       proteindf_bridge calls numpy.ndarray.tostring() removed in NumPy 2.0.
-#       Pinned to numpy<2 during installation.
 
 set -uo pipefail
 
 show_help() {
-    sed -n '2,/^# Python Environment Compatibility Patches/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 0
 }
 
@@ -60,6 +52,7 @@ install_dir=""
 do_build=1
 jobs=$(nproc 2>/dev/null || echo 4)
 ref_format="auto"
+energy_threshold_opt=""
 keep_work_dir=""
 full=0
 
@@ -77,6 +70,8 @@ while (($#)); do
             do_build=0; shift ;;
         --format)
             ref_format="$2"; shift 2 ;;
+        --energy-threshold)
+            energy_threshold_opt="$2"; shift 2 ;;
         --keep-work-dir)
             keep_work_dir="$2"; shift 2 ;;
         --full)
@@ -92,9 +87,9 @@ while (($#)); do
 done
 
 case "$ref_format" in
-    auto|h5|db) ;;
+    auto|h5) ;;
     *)
-        echo "ERROR: --format must be one of: auto, h5, db" >&2
+        echo "ERROR: --format must be one of: auto, h5 (SQLite db is no longer supported)" >&2
         exit 1 ;;
 esac
 
@@ -170,10 +165,11 @@ echo "--- 1. Setting up Python environment ---"
 t_py_start=$(date +%s)
 
 venv_ready=0
-if [[ -x "$venv_dir/bin/python" && -x "$venv_dir/bin/pdf-archive.py" && -x "$venv_dir/bin/pdf-test.py" \
-        && -x "$venv_dir/bin/pdf-archive-h5.py" && -x "$venv_dir/bin/pdf-test-h5.py" ]]; then
-    if "$venv_dir/bin/python" -c "import proteindf_tools as p; import proteindf_bridge as b; import numpy as np; import h5py; assert hasattr(p, 'PdfArchive'); assert hasattr(np.ndarray, 'tostring')" >/dev/null 2>&1; then
-        venv_ready=1
+if [[ -x "$venv_dir/bin/python" && -x "$venv_dir/bin/pdf-archive-h5.py" && -x "$venv_dir/bin/pdf-test-h5.py" ]]; then
+    if "$venv_dir/bin/python" -c "import proteindf_tools as p; import proteindf_bridge as b; import numpy as np; import h5py" >/dev/null 2>&1; then
+        # a venv made by an older version of this script carries sitecustomize.py patches
+        sp_dir=$("$venv_dir/bin/python" -c "import site; print(site.getsitepackages()[0])")
+        [[ -e "$sp_dir/sitecustomize.py" ]] || venv_ready=1
     fi
 fi
 
@@ -193,14 +189,13 @@ else
         exit 1
     fi
 
-    uv venv "$venv_dir" --python 3.12 > "$logs_dir/venv-create.log" 2>&1 || {
+    uv venv --clear "$venv_dir" --python 3.12 > "$logs_dir/venv-create.log" 2>&1 || {
         echo "Failed to create uv venv. See $logs_dir/venv-create.log" >&2
         exit 1
     }
 
     echo "Installing ProteinDF_bridge and dependencies..."
-    # numpy<2 is required for numpy.ndarray.tostring() compatibility used by proteindf_bridge
-    uv pip install --python "$venv_dir/bin/python" "numpy<2" "$bridge_repo" > "$logs_dir/venv-bridge-install.log" 2>&1 || {
+    uv pip install --python "$venv_dir/bin/python" "$bridge_repo" > "$logs_dir/venv-bridge-install.log" 2>&1 || {
         echo "Failed to install ProteinDF_bridge. See $logs_dir/venv-bridge-install.log" >&2
         exit 1
     }
@@ -210,38 +205,6 @@ else
         echo "Failed to install ProteinDF_pytools. See $logs_dir/venv-pytools-install.log" >&2
         exit 1
     }
-
-    # Workaround: sitecustomize.py for Python 3.12 / pytools compatibility without touching repos
-    sp_dir=$("$venv_dir/bin/python" -c "import site; print(site.getsitepackages()[0])")
-    cat << 'EOF' > "$sp_dir/sitecustomize.py"
-import proteindf_tools
-import proteindf_tools.pdfarchive_sqlite3
-import proteindf_tools.pdfparam_object
-
-# Patch PdfArchive alias
-if not hasattr(proteindf_tools, 'PdfArchive'):
-    proteindf_tools.PdfArchive = proteindf_tools.PdfArchive_Sqlite3
-if not hasattr(proteindf_tools.pdfarchive_sqlite3, 'PdfArchive'):
-    proteindf_tools.pdfarchive_sqlite3.PdfArchive = proteindf_tools.pdfarchive_sqlite3.PdfArchive_Sqlite3
-
-# Patch force dict KeyError: 0 in set_by_raw_data
-_orig_set_by_raw_data = proteindf_tools.pdfparam_object.PdfParamObject.set_by_raw_data
-def _patched_set_by_raw_data(self, odict):
-    if "force" in odict:
-        force_dat = odict["force"]
-        if isinstance(force_dat, list):
-            new_force = []
-            for item in force_dat:
-                if isinstance(item, dict):
-                    new_force.append([item.get(0, item.get('0', 0.0)),
-                                      item.get(1, item.get('1', 0.0)),
-                                      item.get(2, item.get('2', 0.0))])
-                else:
-                    new_force.append(item)
-            odict["force"] = new_force
-    return _orig_set_by_raw_data(self, odict)
-proteindf_tools.pdfparam_object.PdfParamObject.set_by_raw_data = _patched_set_by_raw_data
-EOF
 
     echo "Environment setup complete."
 fi
@@ -361,6 +324,7 @@ declare -a result_iter=()
 declare -a result_calc_te=()
 declare -a result_std_te=()
 declare -a result_diff_te=()
+declare -a result_thr=()
 declare -a result_notes=()
 
 total_tests=${#entries[@]}
@@ -381,6 +345,7 @@ for idx in "${!entries[@]}"; do
         result_calc_te+=("N/A")
         result_std_te+=("N/A")
         result_diff_te+=("N/A")
+        result_thr+=("-")
         result_notes+=("entry directory does not exist")
         overall_pass=0
         continue
@@ -412,96 +377,58 @@ for idx in "${!entries[@]}"; do
         PDF.x >> "$log_file" 2>&1
     ) || pdf_exit=$?
 
-    # Determine reference format for this entry (per --format option)
+    # Reference: reference.h5 (SKIP when missing)
     ref_h5="$entry_work_dir/reference.h5"
-    ref_db="$entry_work_dir/pdfresults_std.db"
     ref_format_used=""
-    case "$ref_format" in
-        h5)
-            [[ -f "$ref_h5" ]] && ref_format_used="h5"
-            ;;
-        db)
-            [[ -f "$ref_db" ]] && ref_format_used="db"
-            ;;
-        auto)
-            if [[ -f "$ref_h5" ]]; then
-                ref_format_used="h5"
-            elif [[ -f "$ref_db" ]]; then
-                ref_format_used="db"
-            fi
-            ;;
-    esac
-
-    # Format used to archive calc results: follow the reference format when
-    # one was found; otherwise fall back to the explicit --format (or h5 for auto).
-    if [[ -n "$ref_format_used" ]]; then
-        archive_format="$ref_format_used"
-    elif [[ "$ref_format" = "db" ]]; then
-        archive_format="db"
-    else
-        archive_format="h5"
+    if [[ -f "$ref_h5" ]]; then
+        ref_format_used="h5"
     fi
 
-    # Step C: Archive results (HDF5 or SQLite db, depending on archive_format)
+    # Step C: Archive results (HDF5)
     archive_exit=0
-    if [[ "$archive_format" = "h5" ]]; then
-        calc_file="$entry_work_dir/pdfresults.h5"
-    else
-        calc_file="$entry_work_dir/pdfresults.db"
-    fi
+    calc_file="$entry_work_dir/pdfresults.h5"
     if [[ $pdf_exit -eq 0 ]]; then
         (
             cd "$entry_work_dir"
-            if [[ "$archive_format" = "h5" ]]; then
-                pdf-archive-h5.py >> "$log_file" 2>&1
-            else
-                pdf-archive.py >> "$log_file" 2>&1
-            fi
+            pdf-archive-h5.py >> "$log_file" 2>&1
         ) || archive_exit=$?
     fi
 
     # Step D: Check results and compare with the reference file
     test_exit=0
-    if [[ "$ref_format_used" = "h5" ]]; then
-        ref_file="$ref_h5"
-    elif [[ "$ref_format_used" = "db" ]]; then
-        ref_file="$ref_db"
-    else
-        ref_file=""
-    fi
+    ref_file=""
+    [[ -n "$ref_format_used" ]] && ref_file="$ref_h5"
 
     calc_te="N/A"
     std_te="N/A"
     diff_te="N/A"
     iter_str="-"
+    thr_str="-"
+    entry_thr=""
     note=""
 
     # Extract Total Energy and iterations via proteindf_tools
-    # (PdfParam_H5 for h5, PdfArchive for db), same quantity pdf-test(-h5).py compares.
+    # (PdfParam_H5), same quantity pdf-test-h5.py compares.
     if [[ -f "$calc_file" || -f "$ref_file" ]]; then
         c_file_arg=""
         s_file_arg=""
         [[ -f "$calc_file" ]] && c_file_arg="$calc_file"
         [[ -f "$ref_file" ]] && s_file_arg="$ref_file"
 
-        py_res=$("$venv_dir/bin/python" - "$archive_format" "$c_file_arg" "$s_file_arg" << 'PYEOF'
+        py_res=$("$venv_dir/bin/python" - "$c_file_arg" "$s_file_arg" << 'PYEOF'
 import sys
 import proteindf_tools as p
 
-fmt = sys.argv[1]
-calc_path = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
-std_path = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+calc_path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
+std_path = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 c_te, s_te, d_te, i_str = "N/A", "N/A", "N/A", "-"
 c_iter, s_iter = None, None
 
 
 def load(path):
-    if fmt == "h5":
-        obj = p.PdfParam_H5()
-        obj.open(path)
-    else:
-        obj = p.PdfArchive(path)
+    obj = p.PdfParam_H5()
+    obj.open(path)
     itr = obj.iterations
     return itr, obj.get_total_energy(itr)
 
@@ -551,23 +478,62 @@ PYEOF
         overall_pass=0
     elif [[ $archive_exit -ne 0 || ! -f "$calc_file" ]]; then
         test_status="FAIL"
-        if [[ "$archive_format" = "h5" ]]; then
-            note="pdf-archive-h5.py failed"
-        else
-            note="pdf-archive.py failed"
-        fi
+        note="pdf-archive-h5.py failed"
         overall_pass=0
     elif [[ -z "$ref_format_used" ]]; then
         test_status="SKIP"
         note="no reference"
     else
+        entry_thr=""
+        if [[ -n "$energy_threshold_opt" ]]; then
+            entry_thr="$energy_threshold_opt"
+            thr_str="$energy_threshold_opt"
+        elif [[ "$ref_format_used" = "h5" ]]; then
+            userinput_file="$entry_work_dir/fl_Userinput"
+            if [[ -f "$userinput_file" ]]; then
+                parsed_thr=$("$venv_dir/bin/python" - "$userinput_file" << 'PYEOF'
+import sys
+import re
+
+path = sys.argv[1]
+pattern = re.compile(r"^\s*convergence/threshold-energy\s*=\s*([^\s#;]+)", re.IGNORECASE)
+val = None
+try:
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = pattern.match(line)
+            if m:
+                val = m.group(1)
+                break
+    if val is not None:
+        clamped = max(float(val), 1e-8)
+        m_str, exp_str = f"{clamped:.8e}".split("e")
+        m_str = m_str.rstrip("0").rstrip(".")
+        exp = int(exp_str)
+        print(f"{m_str}e{exp}")
+except Exception:
+    pass
+PYEOF
+)
+                if [[ -n "$parsed_thr" ]]; then
+                    entry_thr="$parsed_thr"
+                    thr_str="$parsed_thr"
+                else
+                    thr_str="default"
+                fi
+            else
+                thr_str="default"
+            fi
+        else
+            thr_str="default"
+        fi
+
         (
             cd "$entry_work_dir"
-            if [[ "$ref_format_used" = "h5" ]]; then
-                pdf-test-h5.py -v "$calc_file" "$ref_file" >> "$log_file" 2>&1
-            else
-                pdf-test.py "$calc_file" "$ref_file" >> "$log_file" 2>&1
-            fi
+            thr_args=()
+            [[ -n "$entry_thr" ]] && thr_args=(--energy-threshold "$entry_thr")
+            echo "energy threshold: $thr_str" >> "$log_file"
+            pdf-test-h5.py -v "${thr_args[@]}" "$calc_file" "$ref_file" >> "$log_file" 2>&1
         ) || test_exit=$?
 
         if [[ $test_exit -eq 0 ]]; then
@@ -612,6 +578,7 @@ PYEOF
     result_calc_te+=("$calc_te")
     result_std_te+=("$std_te")
     result_diff_te+=("$diff_te")
+    result_thr+=("$thr_str")
     result_notes+=("$note")
 done
 
@@ -626,8 +593,8 @@ echo "=== Regression Test Summary ==="
 echo "Suite: $suite | Total: $total_tests | Time: ${total_elapsed}s"
 echo
 
-printf "%-4s %-22s %-8s %-4s %-6s %-18s %-18s %-11s %s\n" "No." "Entry" "Status" "Fmt" "Iter" "Calc TE (a.u.)" "Std TE (a.u.)" "Diff" "Note"
-printf '%0.s-' {1..110}
+printf "%-4s %-22s %-8s %-4s %-6s %-18s %-18s %-11s %-8s %s\n" "No." "Entry" "Status" "Fmt" "Iter" "Calc TE (a.u.)" "Std TE (a.u.)" "Diff" "Thr" "Note"
+printf '%0.s-' {1..120}
 echo
 
 for idx in "${!entries[@]}"; do
@@ -640,17 +607,18 @@ for idx in "${!entries[@]}"; do
     cte="${result_calc_te[$idx]}"
     ste="${result_std_te[$idx]}"
     dte="${result_diff_te[$idx]}"
+    thr="${result_thr[$idx]}"
     nt="${result_notes[$idx]}"
 
     # compact view: PASS rows are folded into the count below (--full shows them)
     if ((!full)) && [[ "$status" == "PASS" ]]; then
         continue
     fi
-    printf "%2d.  %-22s %-8s %-4s %-6s %-18s %-18s %-11s %s\n" \
-        "$num" "$entry" "$status" "$fmt" "$istr" "$cte" "$ste" "$dte" "$nt"
+    printf "%2d.  %-22s %-8s %-4s %-6s %-18s %-18s %-11s %-8s %s\n" \
+        "$num" "$entry" "$status" "$fmt" "$istr" "$cte" "$ste" "$dte" "$thr" "$nt"
 done
 
-printf '%0.s-' {1..110}
+printf '%0.s-' {1..120}
 echo
 if ((!full)); then
     echo "(PASS rows are hidden; use --full to list all $total_tests entries)"

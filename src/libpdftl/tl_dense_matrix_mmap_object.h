@@ -70,6 +70,9 @@ private:
     void syncMmap();
 
 protected:
+    /// col 列の先頭から length 個の要素が、メモリ上で連続して並んでいるか
+    bool isColumnContiguous(const index_type col, const index_type length) const;
+
     std::string filePath_;
 
     char* mmapBegin_;

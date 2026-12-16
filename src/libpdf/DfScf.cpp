@@ -37,10 +37,12 @@
 #include "DfJMatrix.h"
 #include "DfKMatrix.h"
 #include "DfLevelshift.h"
+#include "DfOverlapX.h"
 #include "DfPopulation.h"
 #include "DfScf.h"
 #include "DfSummary.h"
 #include "DfThreeindexintegrals.h"
+#include "TlFile.h"
 #include "TlUtils.h"
 #include "common.h"
 #include "df_converge_damping_anderson_lapack.h"
@@ -483,6 +485,44 @@ void DfScf::setScfRestartPoint(const std::string& str) {
 void DfScf::diffDensityMatrix() {
     if (this->m_nDampObject == DAMP_DENSITY_MATRIX) {
         this->converge();
+    } else if (this->m_nDampObject == DAMP_DENSITY) {
+        if (this->m_nIteration > 1) {
+            int startIteration = 2;
+            if (!(*this->pPdfParam_)["scf_acceleration/damping/start"].getStr().empty()) {
+                startIteration = (*this->pPdfParam_)["scf_acceleration/damping/start"].getInt();
+            }
+            if (this->m_nIteration >= startIteration) {
+                const double dampingFactor = (*this->pPdfParam_)["scf_acceleration/damping/damping_factor"].getDouble();
+                auto dampP = [&](const RUN_TYPE runType) {
+                    TlDenseSymmetricMatrix_Lapack P0_in = DfObject::getPInMatrix<TlDenseSymmetricMatrix_Lapack>(runType, this->m_nIteration - 1);
+                    TlDenseSymmetricMatrix_Lapack P0_out = DfObject::getPOutMatrix<TlDenseSymmetricMatrix_Lapack>(runType, this->m_nIteration - 1);
+                    P0_in *= dampingFactor;
+                    P0_out *= (1.0 - dampingFactor);
+                    P0_in += P0_out;
+                    DfObject::savePInMatrix(runType, this->m_nIteration, P0_in);
+                };
+                switch (this->m_nMethodType) {
+                    case METHOD_RKS:
+                        dampP(RUN_RKS);
+                        break;
+                    case METHOD_UKS:
+                        dampP(RUN_UKS_ALPHA);
+                        dampP(RUN_UKS_BETA);
+                        break;
+                    case METHOD_ROKS:
+                        dampP(RUN_ROKS_CLOSED);
+                        dampP(RUN_ROKS_OPEN);
+                        break;
+                    default:
+                        CnErr.abort("DfScf::diffDensityMatrix(): unknown method type.");
+                        break;
+                }
+            } else {
+                this->copyPOutToPIn(this->m_nIteration);
+            }
+        }
+    } else if (this->m_nIteration > 1) {
+        this->copyPOutToPIn(this->m_nIteration);
     }
 
     if (this->m_bDiskUtilization == false) {
@@ -493,6 +533,38 @@ void DfScf::diffDensityMatrix() {
 
         this->loggerEndTitle();
         (*this->pPdfParam_)["stat"]["elapsed_time"]["diff_density_matrix"][this->m_nIteration] = timer.getElapseTime();
+    }
+}
+
+void DfScf::copyPOutToPIn(const int iteration) {
+    switch (this->m_nMethodType) {
+        case METHOD_RKS:
+            this->copyPOutToPIn(RUN_RKS, iteration);
+            break;
+
+        case METHOD_UKS:
+            this->copyPOutToPIn(RUN_UKS_ALPHA, iteration);
+            this->copyPOutToPIn(RUN_UKS_BETA, iteration);
+            break;
+
+        case METHOD_ROKS:
+            this->copyPOutToPIn(RUN_ROKS_CLOSED, iteration);
+            this->copyPOutToPIn(RUN_ROKS_OPEN, iteration);
+            break;
+
+        default:
+            CnErr.abort("DfScf::copyPOutToPIn(): unknown method type.");
+            break;
+    }
+}
+
+void DfScf::copyPOutToPIn(const RUN_TYPE runType, const int iteration) {
+    const std::string pOutPath = DfObject::getPOutMatrixPath(runType, iteration - 1);
+    if (TlFile::isExistFile(pOutPath)) {
+        const std::string pInPath = DfObject::getPInMatrixPath(runType, iteration);
+        TlFile::copy(pOutPath, pInPath);
+    } else {
+        CnErr.abort("file not found: " + pOutPath);
     }
 }
 
@@ -514,6 +586,34 @@ void DfScf::doDensityFitting() {
         TlTime timer(true);
         this->loggerStartTitle("Density Fitting");
 
+        if ((this->m_nDampObject == DAMP_DENSITY) && (this->m_nIteration > 1) && (this->m_bDiskUtilization == false)) {
+            auto saveUnmixedDiffP = [&](const RUN_TYPE runType) {
+                TlDenseSymmetricMatrix_Lapack dP = DfObject::getPOutMatrix<TlDenseSymmetricMatrix_Lapack>(runType, this->m_nIteration - 1);
+                if (this->m_nIteration == 2) {
+                    dP -= DfObject::getPInMatrix<TlDenseSymmetricMatrix_Lapack>(runType, 1);
+                } else {
+                    dP -= DfObject::getPOutMatrix<TlDenseSymmetricMatrix_Lapack>(runType, this->m_nIteration - 2);
+                }
+                this->saveDiffDensityMatrix(runType, this->m_nIteration, dP);
+            };
+            switch (this->m_nMethodType) {
+                case METHOD_RKS:
+                    saveUnmixedDiffP(RUN_RKS);
+                    break;
+                case METHOD_UKS:
+                    saveUnmixedDiffP(RUN_UKS_ALPHA);
+                    saveUnmixedDiffP(RUN_UKS_BETA);
+                    break;
+                case METHOD_ROKS:
+                    saveUnmixedDiffP(RUN_ROKS_CLOSED);
+                    saveUnmixedDiffP(RUN_ROKS_OPEN);
+                    break;
+                default:
+                    CnErr.abort("DfScf::doDensityFitting(): unknown method type.");
+                    break;
+            }
+        }
+
         DfDensityFittingObject* pDfDensityFitting = this->getDfDensityFittingObject();
         pDfDensityFitting->exec();
         delete pDfDensityFitting;
@@ -524,6 +624,10 @@ void DfScf::doDensityFitting() {
 
         if (this->m_nDampObject == DAMP_DENSITY) {
             this->converge();
+            if ((this->m_nIteration > 1) && (this->m_bDiskUtilization == false)) {
+                DfDiffDensityMatrix dddm(this->pPdfParam_);
+                dddm.exec();
+            }
         }
     }
 
@@ -564,39 +668,94 @@ void DfScf::buildXcMatrix() {
     fapp_start("XC_matrix", 1, 0);
 #endif  // __FUJITSU
 
-    if ((this->isDFT_ == true) && (this->m_bIsXCFitting == false)) {
-        TlTime timer(true);
-        this->loggerStartTitle("generate XC matrix");
+    if (this->isDFT_ == true) {
+        if (this->m_bIsXCFitting == false) {
+            TlTime timer(true);
+            this->loggerStartTitle("generate XC matrix");
 
-        if (this->XC_engine_ != XC_ENGINE_GRID) {
-            this->log_.info("using grid-free method");
-            DfGridFreeXC* pDfGridFreeXC = this->getDfGridFreeXcObject();
-            pDfGridFreeXC->buildFxc();
+            if (this->XC_engine_ != XC_ENGINE_GRID) {
+                this->log_.info("using grid-free method");
+                DfGridFreeXC* pDfGridFreeXC = this->getDfGridFreeXcObject();
+                pDfGridFreeXC->buildFxc();
 
-            delete pDfGridFreeXC;
-            pDfGridFreeXC = NULL;
-        } else {
-            this->log_.info("using grid method");
+                delete pDfGridFreeXC;
+                pDfGridFreeXC = NULL;
+            } else {
+                this->log_.info("using grid method");
 
-            // for restart
-            if (this->isRestart_ == true) {
-                const std::string prevGridDataFilePath =
-                    TlUtils::format("%s.itr%d", this->getGridDataFilePath().c_str(), this->m_nIteration - 1);
-                TlFile::copy(prevGridDataFilePath, this->getGridDataFilePath());
+                // for restart
+                if (this->isRestart_ == true) {
+                    const std::string prevGridDataFilePath =
+                        TlUtils::format("%s.itr%d", this->getGridDataFilePath().c_str(), this->m_nIteration - 1);
+                    TlFile::copy(prevGridDataFilePath, this->getGridDataFilePath());
+                }
+
+                DfXCFunctional* pDfXCFunctional = this->getDfXCFunctional();
+                pDfXCFunctional->buildXcMatrix();
+
+                delete pDfXCFunctional;
+                pDfXCFunctional = NULL;
             }
 
-            DfXCFunctional* pDfXCFunctional = this->getDfXCFunctional();
-            pDfXCFunctional->buildXcMatrix();
+            this->loggerEndTitle();
+            (*this->pPdfParam_)["stat"]["elapsed_time"]["xc_matrix"][this->m_nIteration] = timer.getElapseTime();
 
-            delete pDfXCFunctional;
-            pDfXCFunctional = NULL;
+            // flush
+            this->matrixCache_.flush();
+        } else {
+            TlTime timer(true);
+            this->loggerStartTitle("generate XC matrix");
+
+            if (this->m_nMethodType == METHOD_UKS) {
+                const TlDenseVector_Lapack myuA =
+                    this->getMyu<TlDenseVector_Lapack>(RUN_UKS_ALPHA, this->m_nIteration);
+                const TlDenseVector_Lapack myuB =
+                    this->getMyu<TlDenseVector_Lapack>(RUN_UKS_BETA, this->m_nIteration);
+
+                DfOverlapX dfOverlapX(this->pPdfParam_);
+                TlDenseSymmetricMatrix_Lapack FxcA;
+                dfOverlapX.get_pqg(myuA, &FxcA);
+                this->saveFxcMatrix<TlDenseSymmetricMatrix_Lapack>(
+                    RUN_UKS_ALPHA, this->m_nIteration, FxcA);
+
+                TlDenseSymmetricMatrix_Lapack FxcB;
+                dfOverlapX.get_pqg(myuB, &FxcB);
+                this->saveFxcMatrix<TlDenseSymmetricMatrix_Lapack>(
+                    RUN_UKS_BETA, this->m_nIteration, FxcB);
+            } else if (this->m_nMethodType == METHOD_ROKS) {
+                const TlDenseVector_Lapack myuA =
+                    this->getMyu<TlDenseVector_Lapack>(RUN_UKS_ALPHA, this->m_nIteration);
+                const TlDenseVector_Lapack myuB =
+                    this->getMyu<TlDenseVector_Lapack>(RUN_UKS_BETA, this->m_nIteration);
+
+                DfOverlapX dfOverlapX(this->pPdfParam_);
+                TlDenseSymmetricMatrix_Lapack FxcA;
+                dfOverlapX.get_pqg(myuA, &FxcA);
+                this->saveFxcMatrix<TlDenseSymmetricMatrix_Lapack>(
+                    RUN_ROKS_ALPHA, this->m_nIteration, FxcA);
+
+                TlDenseSymmetricMatrix_Lapack FxcB;
+                dfOverlapX.get_pqg(myuB, &FxcB);
+                this->saveFxcMatrix<TlDenseSymmetricMatrix_Lapack>(
+                    RUN_ROKS_BETA, this->m_nIteration, FxcB);
+            } else {
+                const TlDenseVector_Lapack myu =
+                    this->getMyu<TlDenseVector_Lapack>(RUN_RKS, this->m_nIteration);
+
+                DfOverlapX dfOverlapX(this->pPdfParam_);
+                TlDenseSymmetricMatrix_Lapack Fxc;
+                dfOverlapX.get_pqg(myu, &Fxc);
+
+                this->saveFxcMatrix<TlDenseSymmetricMatrix_Lapack>(
+                    RUN_RKS, this->m_nIteration, Fxc);
+            }
+
+            this->loggerEndTitle();
+            (*this->pPdfParam_)["stat"]["elapsed_time"]["xc_matrix"][this->m_nIteration] = timer.getElapseTime();
+
+            // flush
+            this->matrixCache_.flush();
         }
-
-        this->loggerEndTitle();
-        (*this->pPdfParam_)["stat"]["elapsed_time"]["xc_matrix"][this->m_nIteration] = timer.getElapseTime();
-
-        // flush
-        this->matrixCache_.flush();
     }
 
 #ifdef __FUJITSU

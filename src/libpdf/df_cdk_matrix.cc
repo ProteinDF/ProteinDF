@@ -38,12 +38,51 @@
 #include "tl_sparse_symmetric_matrix_viennacl_float.h"
 #endif  // HAVE_VIENNACL
 
+#ifdef HAVE_CUBLAS
+#include <algorithm>
+#include <exception>
+#include <stdexcept>
+
+#include "tl_cublas.h"
+#include "tl_dense_symmetric_matrix_cublas.h"
+#endif  // HAVE_CUBLAS
+
 // ----------------------------------------------------------------------------
 // construct & destruct
 // ----------------------------------------------------------------------------
 DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
     : DfObject(pPdfParam) {
     this->updateLinearAlgebraPackageParam((*(this->pPdfParam_))["linear_algebra_package/K"].getStr());
+
+#ifdef HAVE_CUBLAS
+    if (this->linearAlgebraPackage_ == LAP_CUBLAS) {
+        // cublas/emulation: 整数 Tensor Core 上の FP64 模擬で行列積を行う(既定 yes)
+        bool isEmulation = true;
+        if (!(*this->pPdfParam_)["cublas/emulation"].getStr().empty()) {
+            isEmulation = (*this->pPdfParam_)["cublas/emulation"].getBoolean();
+        }
+        TlCuBlas::getInstance().setEmulation(isEmulation);
+
+        // cublas/memory_limit: このプログラムが GPU に確保してよい量(MiB)。0(既定)なら GPU の空きまで
+        int memoryLimitMiB = 0;
+        if (!(*this->pPdfParam_)["cublas/memory_limit"].getStr().empty()) {
+            memoryLimitMiB = (*this->pPdfParam_)["cublas/memory_limit"].getInt();
+        }
+        // cublas/tile_size: 低ランク経路のタイルの一辺の上限(テスト用。0 なら 4096)
+        if (!(*this->pPdfParam_)["cublas/tile_size"].getStr().empty()) {
+            TlCuBlas::getInstance().setMaxTileSize((*this->pPdfParam_)["cublas/tile_size"].getInt());
+        }
+        TlCuBlas::getInstance().setMemoryLimit(static_cast<std::size_t>(std::max(0, memoryLimitMiB)) << 20);
+
+        // GPU が使えないときは、計算の途中ではなく、ここで止める
+        try {
+            this->log_.info(TlUtils::format("cuBLAS device: %s", TlCuBlas::getInstance().getDeviceInfo().c_str()));
+        } catch (const std::exception& e) {
+            this->log_.critical(e.what());
+            CnErr.abort(e.what());
+        }
+    }
+#endif  // HAVE_CUBLAS
 
     this->useFP32_ = false;
     if (!(*this->pPdfParam_)["CD/use_fp32"].getStr().empty()) {
@@ -68,6 +107,12 @@ DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
     if (!(*this->pPdfParam_)["CD/sparse_matrix_level"].getStr().empty()) {
         this->sparseMatrixLevel_ =
             (*this->pPdfParam_)["CD/sparse_matrix_level"].getInt();
+    }
+
+    this->updateRelaxationCutoff_ = 0.0;
+    if (!(*this->pPdfParam_)["CD/update_relaxation_cutoff"].getStr().empty()) {
+        this->updateRelaxationCutoff_ =
+            (*this->pPdfParam_)["CD/update_relaxation_cutoff"].getDouble();
     }
 
     if (this->K_engine_ == DfObject::K_ENGINE_CD) {
@@ -145,6 +190,57 @@ void DfCdkMatrix::getK() {
             }
         } break;
 #endif  // HAVE_VIENNACL
+
+#ifdef HAVE_CUBLAS
+        case LAP_CUBLAS: {
+            // 行列積(K += l * P * l)だけを cuBLAS で行う。ほかの処理は Eigen と同じ(LAPACK・BLAS には依存しない)。
+            // K_engine = CD で、疎行列を使わない経路(sparse_matrix_level = 0)だけが対象。
+            this->log_.info(TlUtils::format("Linear Algebra Package: cuBLAS (%s)",
+                                            TlCuBlas::getInstance().isEmulation() ? "FP64 emulation" : "native FP64"));
+            if ((this->fastCDK_mode_ != FASTCDK_NONE) || (this->sparseMatrixLevel_ != 0)) {
+                this->log_.warn("linear_algebra_package/K = cublas is used only for K_engine = CD with sparse_matrix_level = 0.");
+            }
+            try {
+                // GPU メモリの見積もりと事前チェック(計算の途中ではなく、ここで止める)
+                const double mibPerMatrix = 8.0 * this->m_nNumOfAOs * this->m_nNumOfAOs / (1024.0 * 1024.0);
+                std::size_t freeBytes = 0;
+                std::size_t totalBytes = 0;
+                TlCuBlas::getInstance().getDeviceMemory(&freeBytes, &totalBytes);
+                const double freeMiB = freeBytes / (1024.0 * 1024.0);
+                const double limitMiB = TlCuBlas::getInstance().getMemoryLimit() / (1024.0 * 1024.0);
+                const double availMiB = (limitMiB > 0.0) ? std::min(limitMiB, freeMiB) : freeMiB;
+                this->log_.info(TlUtils::format(
+                    "cuBLAS GPU memory: N x N matrix = %.0f MiB; needs about %.0f MiB (low-rank P) to %.0f MiB (full-rank P); "
+                    "GPU free %.0f MiB / %.0f MiB; limit %s",
+                    mibPerMatrix, 2.0 * mibPerMatrix, 4.0 * mibPerMatrix, freeMiB, totalBytes / (1024.0 * 1024.0),
+                    (limitMiB > 0.0) ? TlUtils::format("%.0f MiB", limitMiB).c_str() : "none"));
+                if (2.0 * mibPerMatrix > availMiB) {
+                    const std::string msg = TlUtils::format(
+                        "cuBLAS: not enough GPU memory for N_AO = %d: needs at least %.0f MiB, available %.0f MiB "
+                        "(GPU free %.0f MiB, cublas/memory_limit %s). Use another linear_algebra_package/K.",
+                        this->m_nNumOfAOs, 2.0 * mibPerMatrix, availMiB, freeMiB,
+                        (limitMiB > 0.0) ? TlUtils::format("%.0f MiB", limitMiB).c_str() : "unset");
+                    this->log_.critical(msg);
+                    CnErr.abort(msg);
+                }
+
+                this->getK_runType<TlDenseSymmetricMatrix_CuBLAS,
+                                   TlDenseVector_Eigen,
+                                   TlSparseGeneralMatrix_Eigen,
+                                   TlDenseSymmetricMatrix_Eigen,
+                                   TlDenseSymmetricMatrix_CuBLAS>();
+                this->log_.info(TlUtils::format("cuBLAS GPU memory: peak %.0f MiB allocated by this program (cuBLAS workspace not included); "
+                                                "low-rank tiles computed: %ld (max tile size %d)",
+                                                TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0),
+                                                TlCuBlas::getInstance().getTileCount(), TlCuBlas::getInstance().getMaxTileSize()));
+                this->log_.info(TlCuBlas::getInstance().getFactorReport());
+                this->log_.info(TlCuBlas::getInstance().getAllocationReport());
+            } catch (const std::runtime_error& e) {
+                this->log_.critical(e.what());
+                CnErr.abort(e.what());
+            }
+        } break;
+#endif  // HAVE_CUBLAS
 
         default:
             CnErr.abort(

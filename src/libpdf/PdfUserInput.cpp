@@ -16,12 +16,15 @@
 // You should have received a copy of the GNU General Public License
 // along with ProteinDF.  If not, see <http://www.gnu.org/licenses/>.
 
+#include "PdfUserInput.h"
+
 #include <fstream>
 #include <iostream>
 
+#include "CnError.h"
 #include "Fl_Db_Basis.h"
-#include "PdfUserInput.h"
 #include "TlAtom.h"
+#include "TlCommunicate.h"
 #include "TlLogging.h"
 #include "TlResidue.h"
 #include "TlStringTokenizer.h"
@@ -823,11 +826,44 @@ void PdfUserInput::alias() {
 bool PdfUserInput::check() {
     bool bAnswer = true;
 
-    // scf-memory-saving
-    if (TlUtils::toUpper(this->data_["scf-memory-saving"].getStr()) == "NO") {
-        std::cout << " 'scf-memory-saving = yes' overridded." << std::endl;
+    std::string xc = "";
+    if (this->data_.hasKey("xc_functional") == true &&
+        !this->data_["xc_functional"].getStr().empty()) {
+        xc = this->data_["xc_functional"].getStr();
+    } else if (this->data_.hasKey("xc-potential") == true &&
+               !this->data_["xc-potential"].getStr().empty()) {
+        xc = this->data_["xc-potential"].getStr();
     }
-    this->data_["scf-memory-saving"] = "yes";
+
+    if (xc.empty()) {
+        CnErr.abort("PdfUserInput", "", "check",
+                    "'xc_functional' or 'xc-potential' is required. "
+                    "Specify one of the supported functionals: "
+                    "(svwn~|svwn|blyp|b3lyp) or hf.");
+        bAnswer = false;
+    }
+
+    if (!xc.empty() && xc[xc.length() - 1] == '~') {
+        std::string jEngine = "RI_J";
+        if (this->data_.hasKey("J_engine") == true) {
+            jEngine = this->data_["J_engine"].getStr();
+        } else if (this->data_.hasKey("j_engine") == true) {
+            jEngine = this->data_["j_engine"].getStr();
+        } else if (this->data_.hasKey("j-engine") == true) {
+            jEngine = this->data_["j-engine"].getStr();
+        } else if (this->data_.hasKey("J-engine") == true) {
+            jEngine = this->data_["J-engine"].getStr();
+        }
+
+        jEngine = TlUtils::toUpper(jEngine);
+        if (jEngine != "RI_J") {
+            CnErr.abort("PdfUserInput", "", "check",
+                        "XC fitting functional ('" + xc +
+                            "') requires J_engine = RI_J, but '" + jEngine +
+                            "' is specified.");
+            bAnswer = false;
+        }
+    }
 
     return bAnswer;
 }

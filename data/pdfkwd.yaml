@@ -25,7 +25,35 @@
     desc_jp: 線形ライブラリの指定
     description: linear algebra package
     hidden: false
-    syntax: (lapack|scalapack)
+    syntax: (lapack|eigen|viennacl|scalapack)
+- keyword: linear_algebra_package/K
+  property:
+    default: null
+    desc_jp: K行列の計算に使う線形ライブラリ(未指定ならlinear_algebra_package)。cublasはK_engine=CDのときだけ有効
+    description: linear algebra package for the K matrix (default is linear_algebra_package). cublas is used only for K_engine = CD
+    hidden: false
+    syntax: (lapack|eigen|viennacl|cublas)
+- keyword: cublas/emulation
+  property:
+    default: 'yes'
+    desc_jp: cuBLASの行列積でFP64の模擬(整数Tensor Core)を使う(linear_algebra_package/K = cublas のとき)
+    description: use FP64 emulation on integer Tensor Cores in cuBLAS matrix products (linear_algebra_package/K = cublas)
+    hidden: false
+    syntax: (yes|no)
+- keyword: cublas/memory_limit
+  property:
+    default: '0'
+    desc_jp: cuBLASがGPUに確保してよい量(MiB)。0なら上限なし(GPUの空きまで)。足りないときは計算を始める前にエラーで止まる(linear_algebra_package/K = cublas のとき)
+    description: upper limit (MiB) of GPU memory allocated by cuBLAS. 0 means no limit (up to the free memory of the GPU). The run stops before the calculation if it is not enough (linear_algebra_package/K = cublas)
+    hidden: false
+    syntax: (integer)
+- keyword: cublas/tile_size
+  property:
+    default: '0'
+    desc_jp: cuBLASの低ランク経路のタイルの一辺の上限(テスト用。0なら4096)
+    description: upper limit of the tile size in the low-rank path of cuBLAS (for tests; 0 means 4096)
+    hidden: true
+    syntax: (integer)
 - keyword: scalapack_block_size
   property:
     default: '64'
@@ -151,7 +179,7 @@
     description: block size for integrals
     hidden: false
     syntax: (integer > 0)
-- keyword: charge-extrapolate-number
+- keyword: charge_extrapolate_number
   property:
     default: '1'
     desc_jp: ダミー電荷を段階的に外挿する回数
@@ -283,6 +311,13 @@
     description: ''
     hidden: false
     syntax: (integer >= 0)
+- keyword: method/roks/fock
+  property:
+    default: 'legacy'
+    desc_jp: 'roks計算におけるFock演算子の方式(legacy: 統一Fock, roothaan: Roothaan型有効Fock)'
+    description: ''
+    hidden: false
+    syntax: (legacy|roothaan)
 - keyword: save_diff_density_matrix
   property:
     default: 'yes'
@@ -380,7 +415,7 @@
     description: ''
     hidden: false
     syntax: (real)
-- keyword: scf_acceleration/daming/start
+- keyword: scf_acceleration/damping/start
   property:
     default: '0'
     desc_jp: damping法を開始するイテレーション
@@ -417,17 +452,24 @@
     syntax: (real)
 - keyword: scf_acceleration/diis/start
   property:
-    default: 3
+    default: 0
     desc_jp: DIIS法を開始するイテレーション
     description: start iteration number of the DIIS method
     hidden: false
     syntax: (integer >= 0)
 - keyword: scf_acceleration/diis/last_items
   property:
-    default: '3'
+    default: 8
     description: ''
     hidden: false
     syntax: (integer)
+- keyword: scf_acceleration/diis/e_max
+  property:
+    default: 0.1
+    desc_jp: DIIS法を適用する残差ベクトルの最大絶対値の閾値
+    description: threshold of maximum absolute residual error for DIIS
+    hidden: false
+    syntax: (real)
 - keyword: level_shift
   property:
     default: 'no'
@@ -466,8 +508,8 @@
 - keyword: xc_functional
   property:
     default: b3lyp
-    desc_jp: 交換相関汎関数の指定
-    description: XC-functional
+    desc_jp: 交換相関汎関数の指定 (~付きXCフィッティングはJ_engine = RI_Jが必要、RKS・UKS・ROKSに対応)
+    description: XC-functional (~ XC fitting requires J_engine = RI_J, supports RKS/UKS/ROKS)
     hidden: false
     syntax: (svwn~|svwn|blyp|b3lyp)
 - keyword: grid_free
@@ -590,6 +632,13 @@
     description: Specify the file format to be used for Cholesky Decomposition calculation
     hidden: false
     syntax: (array_mmap|array|mmap)
+- keyword: CD/update_relaxation_cutoff
+  property:
+    default: 0.0
+    desc_jp: update_method = yesのK=CDで、ΔPの最大値がこの値以下になったら全密度からK行列を一度再構築し、以降の反復ではすべてのCholeskyベクトルを使う。0では常に緩和する
+    description: In K=CD with update_method = yes, rebuild the K matrix from the total density once and use all Cholesky vectors in subsequent iterations when max delta P drops below or equal to this value. 0 means always relax cutoff without reset.
+    hidden: false
+    syntax: (real >= 0)
 - keyword: gridfree/orthogonalize_method
   property:
     default: canonical
@@ -614,8 +663,9 @@
 - keyword: scf-memory-saving
   property:
     default: 'no'
-    description: 'yes : use less memories and increase the times of calculation of
-      three-index integrals'
+    desc_jp: 三中心積分の事前計算は現在未実装で、計算結果には影響しない
+    description: Precalculation of three-center integrals is currently not implemented
+      and does not affect calculation results.
     hidden: false
     syntax: yes/no
 - keyword: geometry/cartesian/input

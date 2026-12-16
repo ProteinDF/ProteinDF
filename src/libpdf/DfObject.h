@@ -570,6 +570,7 @@ protected:
         LAP_LAPACK,
         LAP_EIGEN,
         LAP_VIENNACL,
+        LAP_CUBLAS,
         LAP_SCALAPACK
     };
 

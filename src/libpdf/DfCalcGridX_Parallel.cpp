@@ -209,6 +209,7 @@ double DfCalcGridX_Parallel::buildVxc(DfFunctional_LDA* pFunctional,
 
     TlCommunicate& rComm = TlCommunicate::getInstance();
     rComm.allReduce_SUM(pF_A);
+    rComm.allReduce_SUM(pF_B);
     rComm.allReduce_SUM(energy);
     return energy;
 }
@@ -234,6 +235,7 @@ double DfCalcGridX_Parallel::buildVxc(DfFunctional_GGA* pFunctional,
 
     TlCommunicate& rComm = TlCommunicate::getInstance();
     rComm.allReduce_SUM(pF_A);
+    rComm.allReduce_SUM(pF_B);
     rComm.allReduce_SUM(energy);
     return energy;
 }
@@ -481,10 +483,14 @@ void DfCalcGridX_Parallel::calcRho_GGA(
 void DfCalcGridX_Parallel::calcRho_LDA(
     const TlDenseGeneralMatrix_Scalapack& P_A,
     TlDenseGeneralMatrix_Lapack* pGridMat) {
-    TlDenseGeneralMatrix_Lapack localP_A;
-    P_A.getLocalMatrix(&localP_A);
     const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
     const std::vector<index_type> colIndeces = P_A.getColIndexTable();
+    if (rowIndeces.empty() || colIndeces.empty()) {
+        return;
+    }
+
+    TlDenseGeneralMatrix_Lapack localP_A;
+    P_A.getLocalMatrix(&localP_A);
 
     const index_type numOfGrids = pGridMat->getNumOfRows();
 #pragma omp parallel for schedule(runtime)
@@ -511,12 +517,16 @@ void DfCalcGridX_Parallel::calcRho_LDA(
     const TlDenseGeneralMatrix_Scalapack& P_A,
     const TlDenseGeneralMatrix_Scalapack& P_B,
     TlDenseGeneralMatrix_Lapack* pGridMat) {
+    const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
+    const std::vector<index_type> colIndeces = P_A.getColIndexTable();
+    if (rowIndeces.empty() || colIndeces.empty()) {
+        return;
+    }
+
     TlDenseGeneralMatrix_Lapack localP_A;
     P_A.getLocalMatrix(&localP_A);
     TlDenseGeneralMatrix_Lapack localP_B;
     P_B.getLocalMatrix(&localP_B);
-    const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
-    const std::vector<index_type> colIndeces = P_A.getColIndexTable();
     // rowIndexes, colIndexes はP_Bと共通
 
     const index_type numOfGrids = pGridMat->getNumOfRows();
@@ -546,10 +556,14 @@ void DfCalcGridX_Parallel::calcRho_LDA(
 void DfCalcGridX_Parallel::calcRho_GGA(
     const TlDenseGeneralMatrix_Scalapack& P_A,
     TlDenseGeneralMatrix_Lapack* pGridMat) {
-    TlDenseGeneralMatrix_Lapack localP_A;
-    P_A.getLocalMatrix(&localP_A);
     const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
     const std::vector<index_type> colIndeces = P_A.getColIndexTable();
+    if (rowIndeces.empty() || colIndeces.empty()) {
+        return;
+    }
+
+    TlDenseGeneralMatrix_Lapack localP_A;
+    P_A.getLocalMatrix(&localP_A);
 
     const index_type numOfGrids = pGridMat->getNumOfRows();
 #pragma omp parallel for schedule(runtime)
@@ -598,12 +612,16 @@ void DfCalcGridX_Parallel::calcRho_GGA(
     const TlDenseGeneralMatrix_Scalapack& P_A,
     const TlDenseGeneralMatrix_Scalapack& P_B,
     TlDenseGeneralMatrix_Lapack* pGridMat) {
+    const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
+    const std::vector<index_type> colIndeces = P_A.getColIndexTable();
+    if (rowIndeces.empty() || colIndeces.empty()) {
+        return;
+    }
+
     TlDenseGeneralMatrix_Lapack localP_A;
     P_A.getLocalMatrix(&localP_A);
     TlDenseGeneralMatrix_Lapack localP_B;
     P_B.getLocalMatrix(&localP_B);
-    const std::vector<index_type> rowIndeces = P_A.getRowIndexTable();
-    const std::vector<index_type> colIndeces = P_A.getColIndexTable();
     // rowIndexes, colIndexes はP_Bと共通
 
     const index_type numOfGrids = pGridMat->getNumOfRows();
@@ -772,6 +790,41 @@ TlDenseGeneralMatrix_Lapack DfCalcGridX_Parallel::energyGradient(
 }
 
 TlDenseGeneralMatrix_Lapack DfCalcGridX_Parallel::energyGradient(
+    const TlDenseSymmetricMatrix_Lapack& P_A,
+    const TlDenseSymmetricMatrix_Lapack& P_B, DfFunctional_LDA* pFunctional) {
+    TlCommunicate& rComm = TlCommunicate::getInstance();
+    this->log_.info(
+        "pure DFT XC energy (LDA UKS) gradient by grid method (parallel)");
+    const int numOfAtoms = this->m_nNumOfAtoms;
+
+    TlDenseGeneralMatrix_Lapack Fxc_f(numOfAtoms, 3);  // func derivative term
+    TlDenseGeneralMatrix_Lapack Fxc_w(numOfAtoms, 3);  // weight derivative term
+
+    const int myRank = rComm.getRank();
+    const int numOfProcs = rComm.getNumOfProcs();
+    const int range = (numOfAtoms + numOfProcs) / numOfProcs;
+    const int startIndex = range * myRank;
+    const int endIndex = std::min(range * (myRank + 1), numOfAtoms);
+    double ene_xc = this->energyGradient_part(P_A, P_B, pFunctional, startIndex,
+                                              endIndex, &Fxc_f, &Fxc_w);
+    rComm.allReduce_SUM(ene_xc);
+    rComm.allReduce_SUM(&Fxc_f);
+    rComm.allReduce_SUM(&Fxc_w);
+
+    this->log_.info(TlUtils::format("XC ene = % 16.10f", ene_xc));
+
+    // debug
+    if (this->isSaveGrad_) {
+        if (rComm.isMaster()) {
+            Fxc_w.save("Fxc_w.mat");
+            Fxc_f.save("Fxc_f.mat");
+        }
+    }
+
+    return Fxc_w + Fxc_f;
+}
+
+TlDenseGeneralMatrix_Lapack DfCalcGridX_Parallel::energyGradient(
     const TlDenseSymmetricMatrix_Lapack& P_A, DfFunctional_GGA* pFunctional) {
     TlCommunicate& rComm = TlCommunicate::getInstance();
     this->log_.info(
@@ -800,6 +853,41 @@ TlDenseGeneralMatrix_Lapack DfCalcGridX_Parallel::energyGradient(
     this->log_.info(TlUtils::format("XC ene = % 16.10f", ene_xc));
 
     Fxc_f *= 2.0;  // rks
+
+    // debug
+    if (this->isSaveGrad_) {
+        if (rComm.isMaster()) {
+            Fxc_w.save("Fxc_w.mat");
+            Fxc_f.save("Fxc_f.mat");
+        }
+    }
+
+    return Fxc_w + Fxc_f;
+}
+
+TlDenseGeneralMatrix_Lapack DfCalcGridX_Parallel::energyGradient(
+    const TlDenseSymmetricMatrix_Lapack& P_A,
+    const TlDenseSymmetricMatrix_Lapack& P_B, DfFunctional_GGA* pFunctional) {
+    TlCommunicate& rComm = TlCommunicate::getInstance();
+    this->log_.info(
+        "pure DFT XC energy (GGA UKS) gradient by grid method (parallel)");
+    const int numOfAtoms = this->m_nNumOfAtoms;
+
+    TlDenseGeneralMatrix_Lapack Fxc_f(numOfAtoms, 3);  // func derivative term
+    TlDenseGeneralMatrix_Lapack Fxc_w(numOfAtoms, 3);  // weight derivative term
+
+    const int myRank = rComm.getRank();
+    const int numOfProcs = rComm.getNumOfProcs();
+    const int range = (numOfAtoms + numOfProcs) / numOfProcs;
+    const int startIndex = range * myRank;
+    const int endIndex = std::min(range * (myRank + 1), numOfAtoms);
+    double ene_xc = this->energyGradient_part(P_A, P_B, pFunctional, startIndex,
+                                              endIndex, &Fxc_f, &Fxc_w);
+    rComm.allReduce_SUM(ene_xc);
+    rComm.allReduce_SUM(&Fxc_f);
+    rComm.allReduce_SUM(&Fxc_w);
+
+    this->log_.info(TlUtils::format("XC ene = % 16.10f", ene_xc));
 
     // debug
     if (this->isSaveGrad_) {

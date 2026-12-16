@@ -272,6 +272,29 @@ if (VIENNACL_FOUND)
   )
 endif(VIENNACL_FOUND)
 
+# objects using cuBLAS
+if (HAVE_CUBLAS)
+  set(LIBPDFTL_HEADERS
+    ${LIBPDFTL_HEADERS}
+    tl_cublas.h
+    tl_dense_general_matrix_cublas.h
+    tl_dense_symmetric_matrix_cublas.h
+    )
+
+  set(LIBPDFTL_SOURCES
+    ${LIBPDFTL_SOURCES}
+    tl_cublas.cc
+    tl_dense_general_matrix_cublas.cc
+    tl_dense_symmetric_matrix_cublas.cc
+    )
+
+  set(LIBPDFTL_LIBRARIES
+    ${LIBPDFTL_LIBRARIES}
+    CUDA::cublas
+    CUDA::cudart
+    )
+endif(HAVE_CUBLAS)
+
 # objects using HDF5
 if (HDF5_FOUND)
   set(LIBPDFTL_HEADERS
@@ -340,6 +363,10 @@ endif (EIGEN3_FOUND)
 if (VIENNACL_FOUND)
 target_include_directories(libpdftl PUBLIC ${VIENNACL_INCLUDE_DIR})
 endif (VIENNACL_FOUND)
+
+if (HAVE_CUBLAS)
+target_include_directories(libpdftl PUBLIC ${CUDAToolkit_INCLUDE_DIRS})
+endif (HAVE_CUBLAS)
 
 
 install(TARGETS libpdftl

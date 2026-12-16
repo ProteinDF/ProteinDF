@@ -22,6 +22,7 @@ set(PDF_XTEST_SOURCES
 
   tl_dense_general_matrix_lapack_test.cc
   tl_dense_symmetric_matrix_lapack_test.cc
+  tl_dense_symmetric_matrix_pivoted_cholesky_test.cc
 
   #tl_sparse_matrix_test.cc
   #tl_sparse_symmetric_matrix_test.cc
@@ -29,7 +30,11 @@ set(PDF_XTEST_SOURCES
 
   TlPositionTest.cpp
   TlSerializeDataTest.cpp
+  TlMsgPackTest.cpp
   PdfXCFunctionalDefaultTest.cpp
+  PdfKeywordSpellingTest.cpp
+  ScfEnergyDensityConsistencyTest.cpp
+  DiisDensityMixingTest.cpp
   TlStlUtilsTest.cpp
   TlStringTokenizerTest.cpp
   TlSystemTest.cpp
@@ -115,8 +120,10 @@ add_executable(pdf-xtest ${PDF_XTEST_SOURCES})
 target_link_libraries(pdf-xtest libpdf libpdftl ${GTEST_LIBRARIES} ${GTEST_MAIN_LIBRARIES} Threads::Threads)
 target_compile_definitions(pdf-xtest PRIVATE
   PDFKWD_MPAC_PATH="${CMAKE_BINARY_DIR}/data/pdfkwd.mpac"
-  ALIAS_MPAC_PATH="${PROJECT_SOURCE_DIR}/data/alias.mpac"
+  ALIAS_MPAC_PATH="${CMAKE_BINARY_DIR}/data/alias.mpac"
+  BASIS2_PATH="${PROJECT_SOURCE_DIR}/data/basis2"
 )
+add_dependencies(pdf-xtest generate_pdfkwd_mpac generate_alias_mpac)
 
 if (NOT DEFINED PDF_XTEST_FLAG)
   if (NOT DEFINED ENV{PDF_XTEST_FLAG})

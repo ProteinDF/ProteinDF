@@ -41,9 +41,45 @@
   :stub-columns: 1
 
   "parameter", "linear_algebra_package"
-  "explanation", ""
+  "explanation", "線形ライブラリの指定。ビルドに含まれていないライブラリは選べない"
   "default", "lapack"
-  "values", "(lapack|scalapack)"
+  "values", "(lapack|eigen|viennacl|scalapack)"
+
+
+* linear_algebra_package/K
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "linear_algebra_package/K"
+  "explanation", "K行列の計算に使う線形ライブラリ(未指定ならlinear_algebra_package)。cublas(USE_CUBLAS=ONのビルド)は、K_engine = CD で、sparse_matrix_level = 0 のときだけ有効。行列積をGPUで行う"
+  "default", "(linear_algebra_package)"
+  "values", "(lapack|eigen|viennacl|cublas)"
+
+
+* cublas/emulation
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/emulation"
+  "explanation", "linear_algebra_package/K = cublas のとき、行列積にFP64の模擬(整数Tensor Core上、CUDA 13.0 Update 2以降)を使う。noは通常のFP64"
+  "default", "yes"
+  "values", "(yes|no)"
+
+
+* cublas/memory_limit
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/memory_limit"
+  "explanation", "linear_algebra_package/K = cublas のとき、cuBLASがGPUに確保してよい量(MiB)。0なら上限なし(GPUの空きまで)。足りないときは、計算を始める前にエラーで止まる"
+  "default", "0"
+  "values", "(integer)"
 
 
 * scalapack_block_size
@@ -490,6 +526,18 @@
   "values", "(integer >= 0)"
 
 
+* method/roks/fock
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "method/roks/fock"
+  "explanation", ""
+  "default", "legacy"
+  "values", "(legacy|roothaan)"
+
+
 * save_diff_density_matrix
 
 .. csv-table::
@@ -821,7 +869,7 @@
   :stub-columns: 1
 
   "parameter", "xc_functional"
-  "explanation", "Specifies the exchange-correlation functional. If 'xc-potential' (or 'xc_functional') is omitted, 'b3lyp' is used with a warning."
+  "explanation", "Specifies the exchange-correlation functional. If 'xc-potential' (or 'xc_functional') is omitted, 'b3lyp' is used with a warning. XC fitting (functional with '~') requires J_engine = RI_J and supports RKS/UKS/ROKS."
   "default", "b3lyp"
   "values", "(svwn~|svwn|blyp|b3lyp)"
 
@@ -1042,6 +1090,18 @@
   "values", "(array_mmap|array|mmap)"
 
 
+* CD/update_relaxation_cutoff
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "CD/update_relaxation_cutoff"
+  "explanation", "In K=CD with update_method = yes, rebuild the K matrix from the total density once and use all Cholesky vectors in subsequent iterations when max delta P drops below or equal to this value. 0 means always relax cutoff without reset."
+  "default", "0.0"
+  "values", "(real >= 0)"
+
+
 * gridfree/orthogonalize_method
 
 .. csv-table::
@@ -1085,7 +1145,7 @@
   :stub-columns: 1
 
   "parameter", "scf-memory-saving"
-  "explanation", ""
+  "explanation", "三中心積分の事前計算は現在未実装で、計算結果には影響しない"
   "default", "no"
   "values", "yes/no"
 
