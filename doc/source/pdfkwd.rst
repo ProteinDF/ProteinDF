@@ -94,6 +94,18 @@
   "values", "(yes|no)"
 
 
+* cublas/accumulate_on_gpu
+
+.. csv-table::
+  :widths: 20,80
+  :stub-columns: 1
+
+  "parameter", "cublas/accumulate_on_gpu"
+  "explanation", "linear_algebra_package/K = cublas のとき、低ランク経路で、K 行列への足し込みを GPU 上で行い、CV ごとにホストへ戻さない(N x N の K が GPU に載るときだけ。載らなければホストで足す)"
+  "default", "yes"
+  "values", "(yes|no)"
+
+
 * scalapack_block_size
 
 .. csv-table::

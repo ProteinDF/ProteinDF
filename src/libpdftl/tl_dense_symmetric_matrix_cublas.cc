@@ -150,8 +150,16 @@ bool pivotedCholesky(const double* P, const int n, std::vector<double>* pL, int*
 TlDenseSymmetricMatrix_CuBLAS::TlDenseSymmetricMatrix_CuBLAS(const TlMatrixObject::index_type dim)
     : TlDenseSymmetricMatrix_Eigen(dim) {}
 
+namespace {
+/// コピー元に GPU 上の足し込みが残っていれば、先にホストへ戻す
+const TlDenseSymmetricMatrix_CuBLAS& flushed(const TlDenseSymmetricMatrix_CuBLAS& m) {
+    const_cast<TlDenseSymmetricMatrix_CuBLAS&>(m).flushDevice();
+    return m;
+}
+}  // namespace
+
 TlDenseSymmetricMatrix_CuBLAS::TlDenseSymmetricMatrix_CuBLAS(const TlDenseSymmetricMatrix_CuBLAS& rhs)
-    : TlDenseSymmetricMatrix_Eigen(rhs) {}
+    : TlDenseSymmetricMatrix_Eigen(flushed(rhs)) {}
 
 TlDenseSymmetricMatrix_CuBLAS::TlDenseSymmetricMatrix_CuBLAS(const TlDenseSymmetricMatrix_Eigen& rhs)
     : TlDenseSymmetricMatrix_Eigen(rhs) {}
@@ -165,7 +173,12 @@ TlDenseSymmetricMatrix_CuBLAS::~TlDenseSymmetricMatrix_CuBLAS() {}
 // operators
 // ---------------------------------------------------------------------------
 TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator=(const TlDenseSymmetricMatrix_CuBLAS& rhs) {
-    TlDenseSymmetricMatrix_Eigen::operator=(rhs);
+    if (this == &rhs) {
+        return *this;
+    }
+    TlDenseSymmetricMatrix_Eigen::operator=(flushed(rhs));
+    this->kDevice_.reset();  // 上書きするので、GPU 上の足し込みは捨てる
+    this->kDeviceInit_ = false;
     this->deviceBuffer_.reset();
     this->numOfUsesAsRhs_ = 0;
     this->lowRankDone_ = false;
@@ -269,6 +282,31 @@ const TlDenseGeneralMatrix_CuBLAS TlDenseSymmetricMatrix_CuBLAS::operator*(const
     return TlDenseGeneralMatrix_CuBLAS(m, n, this->getDeviceBuffer(), rhs.getDeviceBuffer(), factor);
 }
 
+void TlDenseSymmetricMatrix_CuBLAS::flushDevice() {
+    if (!this->kDevice_) {
+        return;
+    }
+    if (this->kDeviceInit_) {
+        TlCuBlas& cublas = TlCuBlas::getInstance();
+        const double* c = cublas.downloadToStaging(*(this->kDevice_));
+        double* p = this->data();
+        const std::ptrdiff_t size = static_cast<std::ptrdiff_t>(this->kDevice_->size());
+#pragma omp parallel for
+        for (std::ptrdiff_t i = 0; i < size; ++i) {
+            p[i] += c[i];
+        }
+        cublas.addFlushCount(1);
+    }
+    this->kDevice_.reset();
+    this->kDeviceInit_ = false;
+}
+
+TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator*=(const double coef) {
+    this->flushDevice();
+    TlDenseSymmetricMatrix_Eigen::operator*=(coef);
+    return *this;
+}
+
 namespace {
 /// K(ホスト、N x N、列優先)に、タイル t(bi x bj、左上が (i0, j0))を加える。i0 != j0 なら、転置したタイルも加える(対称)
 void addTile(double* pK, const int n, const int i0, const int j0, const int bi, const int bj, const double* t) {
@@ -307,6 +345,31 @@ TlDenseSymmetricMatrix_CuBLAS& TlDenseSymmetricMatrix_CuBLAS::operator+=(const T
         const int rp = factor.numPos;
         const int rn = factor.numNeg;
         const std::size_t offsetN = static_cast<std::size_t>(n) * rp;
+
+        // N x N の K が GPU に載るなら、CV ごとにホストへ戻さず、GPU 上の K に足し込む(`flushDevice()` で 1 回だけ戻す)。
+        // 載る目安: 使える量の半分まで(ほかに Y と cuBLAS の作業領域が要る)
+        if (cublas.isDeviceAccumulation()) {
+            const std::size_t bytesNN = static_cast<std::size_t>(n) * n * sizeof(double);
+            if (this->kDevice_ || bytesNN <= cublas.getAvailableBytes() / 2) {
+                if (!this->kDevice_) {
+                    this->kDevice_.reset(new TlCuBlasBuffer(static_cast<std::size_t>(n) * n));
+                    this->kDeviceInit_ = false;
+                }
+                double beta = this->kDeviceInit_ ? 1.0 : 0.0;
+                if (rp > 0) {
+                    cublas.gemm(false, true, n, n, rp, 1.0, Y.get(), n, Y.get(), n, beta, this->kDevice_->get(), n);
+                    beta = 1.0;
+                }
+                if (rn > 0) {
+                    cublas.gemm(false, true, n, n, rn, -1.0, Y.get() + offsetN, n, Y.get() + offsetN, n, beta,
+                                this->kDevice_->get(), n);
+                    beta = 1.0;
+                }
+                this->kDeviceInit_ = (beta == 1.0);
+                this->deviceBuffer_.reset();
+                return *this;
+            }
+        }
 
         // タイルの大きさ: 使える量の 1/4 まで(最大は `setMaxTileSize`、既定 4096)
         const std::size_t avail = cublas.getAvailableBytes();

@@ -76,6 +76,14 @@ DfCdkMatrix::DfCdkMatrix(TlSerializeData* pPdfParam)
         this->log_.info(TlUtils::format("cuBLAS host malloc tuning: %s",
                                         TlCuBlas::getInstance().setHostMallocTuning(tuneMalloc) ? "on (M_MMAP_MAX=0, memory is kept after free)" : "off"));
 
+        // cublas/accumulate_on_gpu: 低ランク経路で、K への足し込みを GPU 上で行う(既定 yes。N x N の K が GPU に載るときだけ)
+        bool accumulateOnGpu = true;
+        if (!(*this->pPdfParam_)["cublas/accumulate_on_gpu"].getStr().empty()) {
+            accumulateOnGpu = (*this->pPdfParam_)["cublas/accumulate_on_gpu"].getBoolean();
+        }
+        TlCuBlas::getInstance().setDeviceAccumulation(accumulateOnGpu);
+        this->log_.info(TlUtils::format("cuBLAS accumulate K on GPU: %s", accumulateOnGpu ? "on (if N x N fits)" : "off"));
+
         // cublas/tile_size: 低ランク経路のタイルの一辺の上限(テスト用。0 なら 4096)
         if (!(*this->pPdfParam_)["cublas/tile_size"].getStr().empty()) {
             TlCuBlas::getInstance().setMaxTileSize((*this->pPdfParam_)["cublas/tile_size"].getInt());
@@ -237,6 +245,7 @@ void DfCdkMatrix::getK() {
                                    TlSparseGeneralMatrix_Eigen,
                                    TlDenseSymmetricMatrix_Eigen,
                                    TlDenseSymmetricMatrix_CuBLAS>();
+                this->log_.info(TlUtils::format("cuBLAS K accumulated on GPU, copied back to host: %ld times", TlCuBlas::getInstance().getFlushCount()));
                 this->log_.info(TlUtils::format("cuBLAS GPU memory: peak %.0f MiB allocated by this program (cuBLAS workspace not included); "
                                                 "low-rank tiles computed: %ld (max tile size %d)",
                                                 TlCuBlas::getInstance().getPeakBytes() / (1024.0 * 1024.0),

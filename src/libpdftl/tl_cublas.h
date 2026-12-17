@@ -86,6 +86,15 @@ public:
     void setMaxTileSize(const int size);
     int getMaxTileSize() const;
 
+    /// 低ランク経路で、K への足し込みを GPU 上で行う(true、既定)か、CV ごとにホストへ戻して足す(false)か。
+    /// GPU 上で行うのは、N x N の K が GPU に載るときだけ(載らなければ、この設定にかかわらずホストで足す)
+    void setDeviceAccumulation(const bool enable);
+    bool isDeviceAccumulation() const;
+
+    /// GPU 上の K をホストへ戻して足した回数(診断用)
+    void addFlushCount(const long n);
+    long getFlushCount() const;
+
     /// 低ランク経路で計算したタイルの数(診断用)
     void addTileCount(const long n);
     long getTileCount() const;

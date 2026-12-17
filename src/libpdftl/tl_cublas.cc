@@ -52,6 +52,8 @@ struct TlCuBlas::Impl {
     double* staging = NULL;  // ピン留めのホストメモリ
     std::size_t stagingSize = 0;
     int maxTileSize = 4096;
+    bool deviceAccumulation = true;
+    long numFlush = 0;
     long tileCount = 0;
     long numMalloc = 0, numReuse = 0, numTrim = 0;
     long numCholesky = 0, numEigen = 0, rankCholesky = 0, rankEigen = 0;
@@ -341,6 +343,22 @@ void TlCuBlas::uploadRows(double* dDst, const double* pHost, const int n, const 
 
 void TlCuBlas::setMaxTileSize(const int size) {
     this->pImpl_->maxTileSize = (size > 0) ? size : 4096;
+}
+
+void TlCuBlas::setDeviceAccumulation(const bool enable) {
+    this->pImpl_->deviceAccumulation = enable;
+}
+
+bool TlCuBlas::isDeviceAccumulation() const {
+    return this->pImpl_->deviceAccumulation;
+}
+
+void TlCuBlas::addFlushCount(const long n) {
+    this->pImpl_->numFlush += n;
+}
+
+long TlCuBlas::getFlushCount() const {
+    return this->pImpl_->numFlush;
 }
 
 int TlCuBlas::getMaxTileSize() const {
